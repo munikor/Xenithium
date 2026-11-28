@@ -86,6 +86,9 @@ struct Config {
   http::Limits limits;
   size_t max_output_buffer = 64ull * 1024 * 1024;  // per connection; a slower reader is dropped
   int idle_timeout_s = 300;  // close a connection with no traffic and no request; 0 = never
+  // A streaming response silent this long (a long prefill, a queue wait) gets an SSE comment line
+  // (": keep-alive") so a client with a read timeout keeps waiting; 0 = never.
+  int sse_keepalive_ms = 5000;
   std::string cors_origin = "*";  // Access-Control-Allow-Origin; empty = no CORS headers
   // Requests allowed to wait for a slot (beyond the ones running); one more gets 429 with
   // Retry-After instead of queueing. 0 = unlimited. Needs an engine that reports its slots.

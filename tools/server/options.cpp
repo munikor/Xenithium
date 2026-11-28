@@ -99,7 +99,8 @@
 //   MLP and the two-card sums run once and the GDN core and the attention per prompt. A prompt's rows are its own
 //   call's bit for bit. 1 = a call per prompt.
 // --max-queue N [0 = unlimited] --queue-policy fifo|sjf [fifo] --queue-aging S [10]
-// --queue-timeout S [0] --idle-timeout S [300] --cors-origin O [*] --log-interval S [10]
+// --queue-timeout S [0] --idle-timeout S [300] --sse-keepalive-ms MS [5000]
+// --cors-origin O [*] --log-interval S [10]
 // --stub-step-ms MS [2] --stub-tokens-per-step N [1] (stub only)
 //
 // The dense Qwen3.8-27B (arch qwen35) serves --slots sequences with its checkpoint's own MTP layer:
@@ -356,6 +357,7 @@ std::vector<Flag> flags(serve::Options &o, std::string &kv_pool) {
       {"--queue-aging", "S", f64(o.queue_aging_s)},
       {"--queue-timeout", "S", f64(o.queue_timeout_s)},
       {"--idle-timeout", "S", i32(o.idle_timeout_s)},
+      {"--sse-keepalive-ms", "MS", i32(o.sse_keepalive_ms)},
       {"--cors-origin", "O", str(o.cors_origin)},
       {"--log-interval", "S", f64(o.log_interval_s)},
   };

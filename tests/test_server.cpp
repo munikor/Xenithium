@@ -2890,8 +2890,10 @@ struct Running {
 
 void start_server(Running &r, core::Engine &e, const text::Tokenizer &tok, const text::ChatFormat *chat, int max_queue = 0,
                   std::vector<int32_t> eos = {}, int prepare_threads = 2, xenithium::server::MediaHook *media = nullptr, int64_t vocab = 0,
-                  const xenithium::util::FetchOptions *fetch = nullptr, const std::function<void(xenithium::server::Config &)> &more = {}) {
+                  const xenithium::util::FetchOptions *fetch = nullptr, const std::function<void(xenithium::server::Config &)> &more = {},
+                  int sse_keepalive_ms = 0) {
   xenithium::server::Config cfg;
+  cfg.sse_keepalive_ms = sse_keepalive_ms;
   if (fetch) cfg.fetch = *fetch;
   if (more) more(cfg);  // what GET /v1/models reports beyond the engine: cards, build, launch
   cfg.prepare_threads = prepare_threads;
@@ -3059,6 +3061,149 @@ void test_prepare(const std::string &tokdir) {
   expect(health_ms[1] < 50 && health_ms[1] < tok_ms / 4 && health_ms[0] > tok_ms / 3,
          "server: /health is not stalled by a slow preparation with prepare threads (" + std::to_string(health_ms[1]) + " ms vs " + std::to_string(health_ms[0]) +
              " ms on the loop thread)");
+}
+
+// An engine over the stub whose prefill takes `delay_ms`: submit reaches the stub only after it.
+struct SlowPrefillEngine final : core::Engine {
+  SlowPrefillEngine(core::StubEngine &s, int ms) : stub(s), delay_ms(ms) {}
+  ~SlowPrefillEngine() override {
+    for (auto &t : threads)
+      if (t.joinable()) t.join();
+  }
+  core::StubEngine &stub;
+  int delay_ms;
+  std::vector<std::thread> threads;
+  void start(core::EventSink *sink) override { stub.start(sink); }
+  void stop() override { stub.stop(); }
+  void submit(uint64_t id, std::vector<int32_t> prompt, const core::SamplingParams &p) override {
+    threads.emplace_back([this, id, pr = std::move(prompt), p]() mutable {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+      stub.submit(id, std::move(pr), p);
+    });
+  }
+  void cancel(uint64_t id) override { stub.cancel(id); }
+  core::Stats stats() const override { return stub.stats(); }
+  const core::ModelInfo &model() const override { return stub.model(); }
+};
+
+// the chunked body's payload: chunk sizes dropped, the headers cut
+std::string dechunk(const std::string &resp) {
+  const size_t h = resp.find("\r\n\r\n");
+  std::string out;
+  if (h == std::string::npos) return out;
+  size_t p = h + 4;
+  while (p < resp.size()) {
+    const size_t e = resp.find("\r\n", p);
+    if (e == std::string::npos) break;
+    const size_t n = std::strtoul(resp.substr(p, e - p).c_str(), nullptr, 16);
+    if (n == 0) break;
+    out.append(resp, e + 2, n);
+    p = e + 2 + n + 2;
+  }
+  return out;
+}
+
+// every string value of `key` ("content", "text", "delta"), concatenated
+std::string json_strings(const std::string &s, const std::string &key) {
+  const std::string pat = "\"" + key + "\":\"";
+  std::string out;
+  for (size_t p = 0; (p = s.find(pat, p)) != std::string::npos;) {
+    p += pat.size();
+    while (p < s.size() && s[p] != '"') {
+      if (s[p] == '\\' && p + 1 < s.size()) out += s[p++];
+      out += s[p++];
+    }
+  }
+  return out;
+}
+
+size_t count_of(const std::string &s, const std::string &sub) {
+  size_t n = 0;
+  for (size_t p = 0; (p = s.find(sub, p)) != std::string::npos; p += sub.size()) ++n;
+  return n;
+}
+
+// A streaming request whose prefill is slow gets SSE comment lines (": keep-alive") while it waits;
+// its events are the same as without them. Non-streaming requests and a server with the interval 0 get none.
+void test_sse_keepalive(const std::string &tokdir) {
+  text::Tokenizer tok;
+  std::string err;
+  if (!tok.load(tokdir, err)) return;
+  const auto chat = text::open_chat_format("qwen38");
+  core::StubConfig sc;
+  sc.model.name = "test-model";
+  sc.model.max_model_len = 4096;
+  sc.script = tok.encode("Let me think.</think>The answer is 4.");
+  sc.script.push_back(tok.token_id("<|im_end|>"));
+  sc.eos_ids = {tok.token_id("<|im_end|>")};
+  sc.step_ms = 1;
+  sc.tokens_per_step = 2;
+  sc.slots = 2;
+  const std::string chat_body = "{\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}],\"max_tokens\":64,\"temperature\":0,\"stream\":true}";
+  const std::string comp_body = "{\"prompt\":\"hi\",\"max_tokens\":64,\"temperature\":0,\"stream\":true}";
+  const std::string resp_body = "{\"input\":\"2+2?\",\"max_output_tokens\":64,\"temperature\":0,\"stream\":true}";
+  const std::string chat_plain = "{\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"}],\"max_tokens\":64,\"temperature\":0}";
+  const std::string kl = ": keep-alive\n\n";
+  struct Run {
+    std::string payload[3], plain;
+    size_t ka[3] = {0, 0, 0};
+    double ms[3] = {0, 0, 0};
+  };
+  auto run = [&](int ka_ms, int delay_ms) {
+    core::StubEngine stub(sc);
+    SlowPrefillEngine slow(stub, delay_ms);
+    Running r;
+    start_server(r, slow, tok, chat.get(), 0, {}, 2, nullptr, 0, nullptr, {}, ka_ms);
+    Run out;
+    const std::pair<const char *, const std::string *> reqs[3] = {
+        {"/v1/chat/completions", &chat_body}, {"/v1/completions", &comp_body}, {"/v1/responses", &resp_body}};
+    for (int i = 0; i < 3; ++i) {
+      const auto a = std::chrono::steady_clock::now();
+      const int fd = raw_connect(r.srv->port());
+      raw_send(fd, raw_post(reqs[i].first, *reqs[i].second, true));
+      const std::string got = raw_read_all(fd);
+      ::close(fd);
+      out.ms[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+      out.payload[i] = dechunk(got);
+      out.ka[i] = count_of(out.payload[i], kl);
+    }
+    const int fd = raw_connect(r.srv->port());
+    raw_send(fd, raw_post("/v1/chat/completions", chat_plain, true));
+    out.plain = raw_read_all(fd);
+    ::close(fd);
+    return out;
+  };
+  auto strip = [&](std::string s) {
+    for (size_t p; (p = s.find(kl)) != std::string::npos;) s.erase(p, kl.size());
+    return s;
+  };
+  auto text_of = [&](const std::string &s, int i) {
+    return i == 0 ? json_strings(s, "content") + "|" + json_strings(s, "reasoning_content")
+           : i == 1 ? json_strings(s, "text")
+                    : json_strings(s, "delta");
+  };
+  const Run base = run(0, 700);
+  const Run ka = run(150, 700);
+  const char *names[3] = {"chat", "completions", "responses"};
+  for (int i = 0; i < 3; ++i) {
+    expect(base.ka[i] == 0, std::string("server: keep-alive off sends no comment lines (") + names[i] + ")");
+    expect(ka.ka[i] >= 2 && ka.ka[i] <= 8, std::string("server: a slow prefill gets keep-alive comments (") + names[i] + ", " + std::to_string(ka.ka[i]) + " in " +
+                                               std::to_string(static_cast<int>(ka.ms[i])) + " ms)");
+    expect(ka.payload[i].find(kl) != std::string::npos && ka.payload[i].find(kl) < ka.payload[i].find("The answer"),
+           std::string("server: the comments arrive before the first token (") + names[i] + ")");
+    const std::string ta = text_of(strip(ka.payload[i]), i), tb = text_of(base.payload[i], i);
+    expect(!tb.empty() && ta == tb, std::string("server: the streamed text is identical with and without comments (") + names[i] + ")");
+    if (i < 2)
+      expect(ka.payload[i].size() > 14 && ka.payload[i].compare(ka.payload[i].size() - 14, 14, "data: [DONE]\n\n") == 0,
+             std::string("server: the stream still ends with [DONE] (") + names[i] + ")");
+    else
+      expect(ka.payload[i].find("response.completed") != std::string::npos, "server: the responses stream still completes");
+  }
+  expect(ka.plain.find(": keep-alive") == std::string::npos && ka.plain.find("The answer") != std::string::npos,
+         "server: a non-streaming request gets no comment lines");
+  // fast prefill: no comments at all at the default interval
+  const Run quick = run(5000, 0);
+  expect(quick.ka[0] + quick.ka[1] + quick.ka[2] == 0, "server: a stream that is never silent gets no comment lines");
 }
 
 // the server marks a chat request for the prefix cache at its last message header (the generation
@@ -5163,6 +5308,7 @@ int main() {
   test_chat_tool_recovery(dir);
   test_cached_usage(dir);
   test_prepare(dir);
+  test_sse_keepalive(dir);
   std::filesystem::remove_all(dir);
   std::printf("server: %d checks, %d failed\n", g_checks, g_failures);
   return g_failures ? 1 : 0;

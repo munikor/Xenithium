@@ -376,6 +376,8 @@ struct Server::Impl final : core::EventSink {
     responses::Meta meta;
     responses::Stream rstream;
     std::string pending_lp;  // streaming: logprob entries not yet attached to an output_text delta
+    // The last time a chunk went to the client (a stream's head, a delta): a long silence gets an SSE comment.
+    std::chrono::steady_clock::time_point last_write = std::chrono::steady_clock::now();
   };
 
   // A generation request between the loop and a prepare thread: the body in,
@@ -420,6 +422,7 @@ struct Server::Impl final : core::EventSink {
   std::vector<core::Event> ev_pending;
   bool ev_signaled = false;
 
+  std::chrono::steady_clock::time_point last_ka_sweep = std::chrono::steady_clock::now();
   std::unordered_set<Conn*> conns;
   std::vector<Conn*> dirty;
   std::vector<Conn*> graveyard;
@@ -562,7 +565,7 @@ struct Server::Impl final : core::EventSink {
     std::vector<epoll_event> events(256);
     std::vector<core::Event> batch;
     while (!stopping.load(std::memory_order_relaxed)) {
-      const int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), 1000);
+      const int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), loop_timeout_ms());
       if (n < 0) {
         if (errno == EINTR) continue;
         std::perror("epoll_wait");
@@ -600,6 +603,7 @@ struct Server::Impl final : core::EventSink {
       }
       dirty.clear();
       if (cfg.idle_timeout_s > 0) sweep_idle();
+      if (cfg.sse_keepalive_ms > 0) sweep_keepalive();
       for (Conn* c : graveyard) delete c;
       graveyard.clear();
       live.store(gens.size(), std::memory_order_relaxed);
@@ -709,6 +713,34 @@ struct Server::Impl final : core::EventSink {
         continue;
       }
       conns.insert(c);
+    }
+  }
+
+  // The loop wakes at least once a second (sooner only when the keep-alive interval is under a second).
+  int loop_timeout_ms() const {
+    return cfg.sse_keepalive_ms > 0 && cfg.sse_keepalive_ms < 1000 ? cfg.sse_keepalive_ms : 1000;
+  }
+
+  // A streaming response that has sent nothing for `sse_keepalive_ms` (the prompt is still being
+  // prefilled, or the request waits in the queue) gets an SSE comment line, so a client with a read
+  // timeout keeps waiting instead of cancelling and resending. Every chunk is written whole into the
+  // connection's buffer, so a comment always lands between two events, never inside one; a connection
+  // that still has unsent output is skipped (the client is not waiting on us).
+  void sweep_keepalive() {
+    const auto now = std::chrono::steady_clock::now();
+    const auto every = std::chrono::milliseconds(loop_timeout_ms());
+    if (now - last_ka_sweep < every) return;
+    last_ka_sweep = now;
+    const auto quiet = std::chrono::milliseconds(cfg.sse_keepalive_ms);
+    for (auto& kv : gens) {
+      Gen& g = *kv.second;
+      Conn* c = g.conn;
+      if (!g.stream || !c || c->closed || c->gen != &g) continue;
+      if (c->out_off < c->out.size()) continue;
+      if (now - g.last_write < quiet) continue;
+      http::write_chunk(c->out, ": keep-alive\n\n");
+      g.last_write = now;
+      mark_dirty(c);
     }
   }
 
@@ -1700,6 +1732,7 @@ struct Server::Impl final : core::EventSink {
         std::string sse;
         g->rstream.created(g->meta, sse);
         http::write_chunk(c->out, sse);
+        g->last_write = std::chrono::steady_clock::now();
         mark_dirty(c);
       }
     }
@@ -1725,6 +1758,7 @@ struct Server::Impl final : core::EventSink {
         }
         http::write_chunk(c->out, sse);
       }
+      g->last_write = std::chrono::steady_clock::now();
       mark_dirty(c);
     }
 
@@ -2278,6 +2312,7 @@ struct Server::Impl final : core::EventSink {
         }
         if (!sse.empty()) {
           http::write_chunk(c->out, sse);
+          g.last_write = std::chrono::steady_clock::now();
           mark_dirty(c);
         }
       }
@@ -2322,6 +2357,7 @@ struct Server::Impl final : core::EventSink {
         }
         if (!sse.empty()) {
           http::write_chunk(c->out, sse);
+          g.last_write = std::chrono::steady_clock::now();
           mark_dirty(c);
         }
       } else {

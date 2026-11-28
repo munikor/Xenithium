@@ -932,6 +932,12 @@ const char *brief_of(std::string_view key) {
        "Seconds before an idle keep-alive connection is closed.\n"
        "\n"
        "`0`  never"},
+      {"XEN_SSE_KEEPALIVE_MS",
+       "Milliseconds a streaming response (chat, completions, responses) may stay silent before the server sends an SSE comment line, `: keep-alive`. A long prompt takes tens of seconds to read before the first token; a client with a read timeout would cancel and resend without it. Clients ignore comment lines; the answer is unchanged.\n"
+       "\n"
+       "`0`  off\n"
+       "\n"
+       "Note: only streaming requests get it, and only between whole events."},
       {"XEN_SAMPLE_THREADS",
        "CPU threads that pick the next tokens (temperature, penalties, JSON output rules) for the streams of a step.\n"
        "\n"
@@ -2048,6 +2054,12 @@ std::vector<Spec> schema() {
     s.names = {{"0", "never"}};
     s.unit = "s";
   }
+  {
+    auto &s = add("XEN_SSE_KEEPALIVE_MS", "Stream keep-alive", q, Kind::Int);
+    s.lo = 0;
+    s.names = {{"0", "off"}};
+    s.unit = "ms";
+  }
   // The sampling of requests that send no value of their own (empty = the checkpoint's)
   {
     auto &s = add("XEN_TEMPERATURE", "Temperature", smp, Kind::Float);
@@ -2731,7 +2743,7 @@ std::string unused_reason(const Spec &s, std::string_view arch, const Values &va
   if (!applies(s, arch)) return "ignored for " + std::string(arch);
   if (v("XEN_STUB") == "1") {  // the stub engine sits behind the real server: only network, capacity numbers and queue
     static const char *const used[] = {"XEN_MODEL", "XEN_MODELS_DIR", "XEN_HOST", "XEN_PORT", "XEN_SERVED_NAME", "XEN_SLOTS", "XEN_CONTEXT", "XEN_MAX_QUEUE",
-                                       "XEN_QUEUE_POLICY", "XEN_QUEUE_AGING", "XEN_QUEUE_TIMEOUT", "XEN_IDLE_TIMEOUT", "XEN_STUB"};
+                                       "XEN_QUEUE_POLICY", "XEN_QUEUE_AGING", "XEN_QUEUE_TIMEOUT", "XEN_IDLE_TIMEOUT", "XEN_SSE_KEEPALIVE_MS", "XEN_STUB"};
     bool uses = false;
     for (const char *k : used)
       if (s.key == k) uses = true;
