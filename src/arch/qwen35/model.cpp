@@ -272,20 +272,7 @@ Model::Model(Fabric &fab, const std::string &dir, const ModelOptions &opt) : fab
     plan.insert(plan.end(), extra.begin(), extra.end());
   }
   dense_->load(ck, plan, opt.threads);
-  if (!opt.lora_dir.empty()) {  // the PEFT LoRA adapter (load/lora.hpp): the per-(card, layer) A / B deltas
-    load::LoraGeom lg;
-    lg.cards = C;
-    lg.layers = cfg_.layers;
-    lg.hidden = cfg_.hidden;
-    lg.q_heads = cfg_.q_heads;
-    lg.kv_heads = cfg_.kv_heads;
-    lg.head_dim = cfg_.head_dim;
-    lg.attn_output_gate = cfg_.attn_output_gate;
-    lg.inter = cfg_.inter;
-    lg.full_attention = cfg_.full_attention;
-    lg.prefix = cfg_.prefix;
-    lora_ = std::make_unique<load::LoraAdapter>(fab, opt.lora_dir, lg, opt.threads);
-  }
+  if (!opt.lora_dir.empty()) lora_ = std::make_unique<LoraSet>(fab, cfg_, opt.lora_dir, opt.prefill_chunk);  // weights + scratch, before any VRAM fit
   head_ = std::make_unique<Head>(fab, *dense_, cfg_, opt.head_rescore > 0, rows_cap_);
   cands_ = std::make_unique<HeadCands>(fab, head_->vocab_per_card(), rows_cap_);  // device scratch before any VRAM fit
   if (opt.head_rescore > 0) head_->set_mode(HeadMode::rescore, opt.head_rescore);
@@ -303,6 +290,9 @@ Model::Model(Fabric &fab, const std::string &dir, const ModelOptions &opt) : fab
   if (opt.kv == k::QsaKv::i8v4 && (cfg_.flint || cfg_.llama() || cfg_.head_dim != 256 || cfg_.q_heads / cfg_.kv_heads != 6))
     throw std::invalid_argument("qwen35 model: int8-v4 KV (4-bit V) is built for the dense 27B's attention (6 q heads per kv head, head_dim 256)");
   attn_ = AttnSet::from(*dense_, cfg_, C, opt.kv);
+  if (lora_)  // each attention layer's deltas ride its weights into gqa_decode / gqa_rows
+    for (int c = 0; c < C; ++c)
+      for (const int l : attn_.layers) attn_.w[static_cast<size_t>(c)][static_cast<size_t>(l)].lora = lora_->attn(c, l);
   apply_a8_keep(opt_.prefill_a8_keep);  // 
   const int H = cfg_.hidden, L = cfg_.layers;
   // with DFlash a verify carries up to 8 rows of one sequence: the GDN's pending logs hold 8 rows
@@ -548,10 +538,7 @@ Model::Model(Fabric &fab, const std::string &dir, const ModelOptions &opt) : fab
     }
     mlp_->reserve_rows(opt.prefill_chunk, h, w);
   }
-  if (lora_) {  // the adapter's per-card scratch (mid + delta), sized to the largest prefill chunk
-    lora_->reserve_scratch(fab, opt.prefill_chunk);
-    if (mlp_ && !opt.prefill_slices) mlp_->reserve_rows_gu();  // gate / up deltas take the unfused gate | up at every prompt call
-  }
+  if (lora_ && mlp_ && !opt.prefill_slices) mlp_->reserve_rows_gu();  // gate / up deltas take the unfused gate | up at every prompt call
   if (!opt.dflash_dir.empty()) {  // the DFlash 2 drafter (own store, context rings, scratch; the target's embedding, lm_head)
     if (opt.prefill_slices) throw std::invalid_argument("qwen35 model: the drafter needs the many-row prefill (prefill_slices false)");
     DFlashOptions dop;
@@ -1886,8 +1873,7 @@ void Model::submit_layers(int rows, int seg_rows, int pb, StepEvents *sev) {
         ash.dec_qk = sopt_.attn_qk, ash.dec_p_lo = sopt_.attn_p_lo;  // the decode attention numerics
         if (trained_qsa3_ && trained_qsa_layer_[l]>=0 && qsa_stage_rows_)
           trained_qsa3_->stage(static_cast<int>(c),x,rows,ash.hkv(),gs,trained_qsa_layer_[l],l,qsa_stage_rows_,qsa_step_sparse_,qsa_dense_rows_);
-        auto ev = k::gqa_decode(q, ash, rows, x, attn_.w[c][l], cd.kv[l], cd.rope, gs, asc, wire, mix_parity_, cd.mix, 0, 0,
-                               lora_layer(static_cast<int>(c), l), lora_scratch(static_cast<int>(c)));
+        auto ev = k::gqa_decode(q, ash, rows, x, attn_.w[c][l], cd.kv[l], cd.rope, gs, asc, wire, mix_parity_, cd.mix);
         if (pc) sev->aev.push_back(ev);
         if (q_hook) q_ready[c] = ev.attn;
       } else {
@@ -1921,8 +1907,8 @@ void Model::submit_layers(int rows, int seg_rows, int pb, StepEvents *sev) {
       if (pr) sev->moev.push_back(moe_->events(opt_.profile_card));
       continue;
     }
-    for (size_t c = 0; c < C; ++c) mw[c] = mlp_->weights(*dense_, static_cast<int>(c), l);
-    mlp_->run(rows, xn, mw, gu_ks, 0, lora_.get(), l);
+    for (size_t c = 0; c < C; ++c) mw[c] = mlp_weights(static_cast<int>(c), l);
+    mlp_->run(rows, xn, mw, gu_ks);
     for (size_t c = 0; c < C; ++c) mlp_out[c] = mlp_->card(static_cast<int>(c)).out;
     if (pr) sev->mev.push_back(mlp_->events(opt_.profile_card));
   }
@@ -2476,6 +2462,12 @@ void Model::prefill(const int32_t *ids, int n, const std::function<void(int64_t,
 // A norm whose xn feeds only W4A8 GEMMs may skip the bf16 xn: W4A8 on, every matrix on it (no keep list), every call
 // over the chunk's rows or a two-card half of them past the short-call rows (those read bf16 on the decode GEMMs), and
 // the halves' first row a multiple of 4 (a W4A8 call finds a producer's codes only from such a row).
+MlpWeights Model::mlp_weights(int c, int l) const {
+  MlpWeights w = mlp_->weights(*dense_, c, l);
+  if (lora_) w.lora = lora_->mlp(c, l);
+  return w;
+}
+
 bool Model::pf_codes_only(int m) const {
   return k::w4a16_pf_a8() && opt_.prefill_a8_keep.empty() && m / 2 > std::max(opt_.prefill_short, 0) + 4 && (cards() == 1 || (m / 2) % 4 == 0);
 }
@@ -2766,7 +2758,7 @@ bool Model::pf_step(int layers) {
   // the producers send the peer's rows on the side queue; the consumer (norm + its first GEMM) takes the peer's
   // rows late. Both from kSendMinRows.
   constexpr int kSendMinRows = 512;
-  const bool send = split && opt_.prefill_send && m >= kSendMinRows && !multi && !has_lora();  // (a segment is under kSendMinRows: its own call sends nothing; a LoRA delta lands after a send)
+  const bool send = split && opt_.prefill_send && m >= kSendMinRows && !multi && !lora_;  // (a segment is under kSendMinRows: its own call sends nothing; an adapter's deltas land after a send)
   const bool defer = send && opt_.prefill_defer;
   double split_ms = 0;
   // the split two-card sum of a many-row producer's fp32 partials (both cards' partial on their queues); sent: the
@@ -2826,15 +2818,9 @@ bool Model::pf_step(int layers) {
   // trained QSA layers project the bf16 xn of every row (the selector index): their input norm stays on both cards' rows, not codes-only
   auto qsa_xn = [&](int l) { return trained_qsa3_ && trained_qsa_layer_[l] >= 0; };
   // an adapted projection adds its delta from the bf16 xn (kernels::lora_apply): the norm before it writes xn in full,
-  // not codes only (every card carries the same modules: card 0 answers for all)
-  auto lora_qkv = [&](int l) {
-    const k::LoraLayer *ll = lora_layer(0, l);
-    return ll && (ll->q.present() || ll->k.present() || ll->v.present());
-  };
-  auto lora_gu = [&](int l) {
-    const k::LoraLayer *ll = lora_layer(0, l);
-    return ll && (ll->gate.present() || ll->up.present());
-  };
+  // not codes only
+  auto lora_qkv = [&](int l) { return lora_ && lora_->reads_attn_input(l); };
+  auto lora_gu = [&](int l) { return lora_ && lora_->reads_mlp_input(l); };
   // The norms on their owner's rows (PfNorm): a norm whose xn feeds only W4A8 GEMMs (attention and dense MLP inputs) runs
   // on each card's own rows and the cards swap the codes (half the norm work, half the bytes of the bf16 sum's back
   // copy); the residual's peer rows then go stale, and the next norm that needs them (a GDN input, a DFlash feature
@@ -2863,17 +2849,10 @@ bool Model::pf_step(int layers) {
       std::function<void(int, int)> proj;
       if (pre_in && full) {
         const k::GqaWeights &w = attn_.w[c][l];
-        const k::LoraLayer *ll = lora_layer(static_cast<int>(c), l);
-        k::LoraScratch *ls = lora_scratch(static_cast<int>(c));
-        // ll / ls by value: pf_norm calls proj after this block's locals are gone
-        proj = [&, ll, ls](int lo, int hi) {
+        proj = [&](int lo, int hi) {
           k::w4a16_gemm_pf(q, hi - lo, cd.pf_xn + static_cast<size_t>(lo) * H, H, w.qkv.w, w.qkv.scales, cd.pf_gqa.y + static_cast<size_t>(lo) * w.qkv.n, w.qkv.n,
                            w.qkv.n, w.qkv.k);
-          if (ll) {  // the q | k | v deltas into the fp32 qkv (before the norms / rope)
-            if (ll->q.present()) k::lora_apply(q, hi - lo, cd.pf_xn + static_cast<size_t>(lo) * H, ll->q, cd.pf_gqa.y + static_cast<size_t>(lo) * w.qkv.n, w.qkv.n, *ls, 0);
-            if (ll->k.present()) k::lora_apply(q, hi - lo, cd.pf_xn + static_cast<size_t>(lo) * H, ll->k, cd.pf_gqa.y + static_cast<size_t>(lo) * w.qkv.n, w.qkv.n, *ls, 0);
-            if (ll->v.present()) k::lora_apply(q, hi - lo, cd.pf_xn + static_cast<size_t>(lo) * H, ll->v, cd.pf_gqa.y + static_cast<size_t>(lo) * w.qkv.n, w.qkv.n, *ls, 0);
-          }
+          k::gqa_lora_qkv(q, hi - lo, cd.pf_xn + static_cast<size_t>(lo) * H, w, cd.pf_gqa.y + static_cast<size_t>(lo) * w.qkv.n);
         };
       } else if (pre_in) {
         const k::GdnWeights &w = gdn_.w[c][l];
@@ -2917,12 +2896,7 @@ bool Model::pf_step(int layers) {
           auto &q = fab_.compute(c);
           const k::GqaWeights &w = attn_.w[c][l];
           k::w4a16_gemm_pf(q, m, cd.pf_xn, H, w.qkv.w, w.qkv.scales, cd.pf_gqa.y, w.qkv.n, w.qkv.n, w.qkv.k);
-          if (auto *ll = lora_layer(static_cast<int>(c), l)) {  // the q | k | v deltas into the fp32 qkv (before the norms / rope)
-            auto *ls = lora_scratch(static_cast<int>(c));
-            if (ll->q.present()) k::lora_apply(q, m, cd.pf_xn, ll->q, cd.pf_gqa.y, w.qkv.n, *ls, 0);
-            if (ll->k.present()) k::lora_apply(q, m, cd.pf_xn, ll->k, cd.pf_gqa.y, w.qkv.n, *ls, 0);
-            if (ll->v.present()) k::lora_apply(q, m, cd.pf_xn, ll->v, cd.pf_gqa.y, w.qkv.n, *ls, 0);
-          }
+          k::gqa_lora_qkv(q, m, cd.pf_xn, w, cd.pf_gqa.y);
           for (const auto &sg : pf_.segs) {
             const size_t r0 = static_cast<size_t>(sg.row0);
             k::GqaRowsScratch ss = cd.pf_gqa;
@@ -2941,12 +2915,12 @@ bool Model::pf_step(int layers) {
             k::gqa_rows(q, as, sg.m, cd.pf_xn + r0 * static_cast<size_t>(H), w, kv_view(cd.kv[l], sg.slot), cd.rope, cd.pf_pos + r0 / 4, static_cast<int>(sg.pos), ss,
                         C > 1 ? &pw : nullptr, pf_parity_, cd.pf_mix + r0 * static_cast<size_t>(H), opt_.prefill_attn, opt_.prefill_attn_rows, opt_.prefill_attn_p_lo,
                         opt_.prefill_attn_qk, k::GqaRowsSelect{.pages = opt_.prefill_select, .dense_last_block = sg.next < 0},
-                        segment_plan.pages?&segment_plan:nullptr, lora_layer(static_cast<int>(c), l), lora_scratch(static_cast<int>(c)));
+                        segment_plan.pages?&segment_plan:nullptr);
             if(pf_merged && l==3 && c==0)
               std::fprintf(stderr,"QSA_MERGED_PREFILL slot=%d pos=%lld rows=%d route=%s\n",sg.slot,
                 static_cast<long long>(sg.pos),sg.m,segment_plan.pages?"trained":"dense");
           }
-          const auto e = k::gqa_rows_o(q, ash, m, w, cd.pf_gqa, C > 1 ? &pw : nullptr, pf_parity_, cd.pf_mix, lora_layer(static_cast<int>(c), l), lora_scratch(static_cast<int>(c)));
+          const auto e = k::gqa_rows_o(q, ash, m, w, cd.pf_gqa, C > 1 ? &pw : nullptr, pf_parity_, cd.pf_mix);
           if (c == 0) ae = e;
           continue;
         }
@@ -2954,7 +2928,7 @@ bool Model::pf_step(int layers) {
                                    static_cast<int>(pos_), sc, C > 1 ? &pw : nullptr, pf_parity_, cd.pf_mix, opt_.prefill_attn, opt_.prefill_attn_rows,
                                    opt_.prefill_attn_p_lo, opt_.prefill_attn_qk,
                                    k::GqaRowsSelect{.pages = opt_.prefill_select, .dense_last_block = ends_prompt},
-                                   pf_plan[c].pages ? &pf_plan[c] : nullptr, lora_layer(static_cast<int>(c), l), lora_scratch(static_cast<int>(c)));
+                                   pf_plan[c].pages ? &pf_plan[c] : nullptr);
         if (pf_plan[c].pages) {
           const uint64_t bit=uint64_t(1)<<trained_qsa_layer_[l];
           if (!(trained_prefill_reported_[c]&bit)) {
@@ -2982,7 +2956,7 @@ bool Model::pf_step(int layers) {
         if (full) {
           const int pb = static_cast<int>(std::min<int64_t>(cap_, pos[s] + rows[s]));
           k::gqa_decode(q, attn_.shape_of(static_cast<int>(c), l), rows[s], x, attn_.w[c][l], kv_view(cd.kv[l], slot_), cd.rope, k::GqaStep{cd.pf_pos + s, pb}, cd.asc,
-                        C > 1 ? &cd.wire : nullptr, mix_parity_, out, 0, 0, lora_layer(static_cast<int>(c), l), lora_scratch(static_cast<int>(c)));
+                        C > 1 ? &cd.wire : nullptr, mix_parity_, out);
         } else if (!rows_mode) {
           k::GdnState st = gdn_view(cd.gdn[l], slot_);
           st.accept = cd.pf_acc + s;
@@ -3060,9 +3034,9 @@ bool Model::pf_step(int layers) {
     const bool moe_l = moe_ && moe_->has(l);  // arch flint: the MoE block
     const bool pre_mid = pend_mid != 0 && !opt_.prefill_slices && opt_.prefill_fused_swiglu && !moe_l;
     for (size_t c = 0; c < C; ++c) {
-      if (!moe_l) mw[c] = mlp_->weights(*dense_, static_cast<int>(c), l);
+      if (!moe_l) mw[c] = mlp_weights(static_cast<int>(c), l);
       std::function<void(int, int)> proj;
-      if (pre_mid) proj = [&, c](int lo, int hi) { mlp_->gate_up_rows(static_cast<int>(c), lo, hi - lo, cards_[c]->pf_xn, mw[c], lora_layer(static_cast<int>(c), l), lora_scratch(static_cast<int>(c))); };
+      if (pre_mid) proj = [&, c](int lo, int hi) { mlp_->gate_up_rows(static_cast<int>(c), lo, hi - lo, cards_[c]->pf_xn, mw[c]); };
       // the dense MLP's xn feeds only its gate|up GEMM
       pf_norm(static_cast<int>(c), m, cards_[c]->pf_mix, cards_[c]->post_norm[l], pend_mid, proj,
               !moe_l && mlp_ && !opt_.prefill_slices && pf_codes_only(m) && !lora_gu(l), pend_mid ? post_mode : PfNorm::both);
@@ -3099,7 +3073,7 @@ bool Model::pf_step(int layers) {
       const k::PairSplitSend *snd[2] = {nullptr, nullptr};
       if (send)
         for (size_t c = 0; c < C; ++c) snd[c] = send_of(c);
-      mlp_->run_rows(m, xs, mw, outs, !split, opt_.prefill_fused_swiglu, send ? snd : nullptr, pre_mid, pf_parity_, lora_.get(), l);
+      mlp_->run_rows(m, xs, mw, outs, !split, opt_.prefill_fused_swiglu, send ? snd : nullptr, pre_mid, pf_parity_);
       if (!split) pf_parity_ ^= 1;  // the reduce ran on the mixers' wire
       if (pr) {
         mlp_->wait();
@@ -3113,7 +3087,7 @@ bool Model::pf_step(int layers) {
       for (int s = 0; s < S; ++s) {
         for (size_t c = 0; c < C; ++c) xs[c] = cards_[c]->pf_xn + s * sl;
         if (moe_l) moe_->run(l, rows[s], xs);
-        else mlp_->run(rows[s], xs, mw, 0, 0, lora_.get(), l);
+        else mlp_->run(rows[s], xs, mw);
         for (size_t c = 0; c < C; ++c)
           fab_.compute(c).memcpy(cards_[c]->pf_mlp + s * sl, moe_l ? moe_->out(static_cast<int>(c)) : mlp_->card(static_cast<int>(c)).out,
                                  static_cast<size_t>(rows[s]) * H * 2);

@@ -42,7 +42,7 @@ xenithium_host(xenithium_eval)
 target_link_libraries(xenithium_eval PUBLIC xenithium_util)
 
 add_library(xenithium_model STATIC
-  model/checkpoint.cpp model/bulk_read.cpp model/row_reader.cpp model/route_counts.cpp model/route_record.cpp model/placement.cpp model/config.cpp model/registry.cpp model/vision.cpp
+  model/checkpoint.cpp model/adapter.cpp model/bulk_read.cpp model/row_reader.cpp model/route_counts.cpp model/route_record.cpp model/placement.cpp model/config.cpp model/registry.cpp model/vision.cpp
   ${XENITHIUM_ARCH_HOST})
 xenithium_host(xenithium_model)
 target_link_libraries(xenithium_model PUBLIC xenithium_util xenithium_pack Threads::Threads)
@@ -54,7 +54,7 @@ target_link_libraries(xenithium_rt PUBLIC xenithium_util Threads::Threads)
 
 add_subdirectory(kernels)
 
-add_library(xenithium_arch STATIC ${XENITHIUM_ARCH_DEVICE} load/dense_store.cpp load/lora.cpp)
+add_library(xenithium_arch STATIC ${XENITHIUM_ARCH_DEVICE} load/dense_store.cpp)
 xenithium_sycl(xenithium_arch)
 target_link_libraries(xenithium_arch PUBLIC xenithium_rt xenithium_model xenithium_kernels)
 

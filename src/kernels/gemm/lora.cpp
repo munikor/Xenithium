@@ -1,7 +1,7 @@
-// Xenithium · LoRA adapter deltas (kernels/lora.hpp). The two GEMMs reuse the engine's bf16 DPAS bodies
+// Xenithium · low-rank (LoRA) deltas (kernels/gemm/lora.hpp). The two GEMMs reuse the engine's bf16 DPAS bodies
 // (dense_gemm for a decode step, pf_dense for a prefill chunk); only the mid's bf16 rounding and the
 // scaled accumulate into the caller's fp32 buffer are new (the trivial elementwise launches below).
-#include "xenithium/kernels/lora.hpp"
+#include "xenithium/kernels/gemm/lora.hpp"
 
 #include <stdexcept>
 
@@ -19,11 +19,8 @@ sycl::event lora_f32_to_bf16(sycl::queue &q, int m, int n, const float *src, bf1
 sycl::event lora_accum(sycl::queue &q, int m, int n, int ld, const float *delta, float *out, float scale) {
   if (m < 1 || n < 1) throw std::invalid_argument("lora_accum: m, n >= 1");
   if (ld < n) throw std::invalid_argument("lora_accum: the out stride is shorter than the module");
-  const size_t total = static_cast<size_t>(m) * n;
-  return q.parallel_for(total, [=](sycl::id<1> i) {
-    const size_t idx = i[0];
-    const int r = static_cast<int>(idx / n), c = static_cast<int>(idx % n);
-    out[static_cast<size_t>(r) * ld + c] += scale * delta[idx];
+  return q.parallel_for(sycl::range<2>(static_cast<size_t>(m), static_cast<size_t>(n)), [=](sycl::id<2> i) {
+    out[i[0] * ld + i[1]] += scale * delta[i[0] * n + i[1]];
   });
 }
 

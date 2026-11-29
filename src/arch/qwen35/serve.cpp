@@ -15,9 +15,11 @@
 #include "xenithium/arch/common/vision.hpp"
 #include "xenithium/arch/flint/arch.hpp"
 #include "xenithium/arch/llama/arch.hpp"
+#include "xenithium/arch/qwen35/lora_plan.hpp"
 #include "xenithium/arch/qwen35/model.hpp"
 #include "xenithium/arch/qwen35/step_model.hpp"
 #include "xenithium/arch/qwen35/trained_qsa_device.hpp"
+#include "xenithium/model/adapter.hpp"
 #include "xenithium/model/checkpoint.hpp"
 #include "xenithium/rt/fabric.hpp"
 #include "xenithium/rt/l0.hpp"
@@ -68,9 +70,6 @@ serve::Options resolve(serve::Options o, std::string_view arch_id) {
   }
   if (!llama && !flint) return o;
   const char *name = llama ? "llama" : "flint";
-  if (!o.lora.empty() && flint)  // the dense LoRA path (q/k/v/o, gate/up/down) is built for qwen35 / llama only
-    throw serve::OptionError("--lora: the LoRA adapter path is built for qwen35 (Qwen3.8-27B) and llama; arch " + std::string(arch_id) +
-                             " (the MoE trunk) does not apply it");
   if (o.prefill_attn == "onednn")
     throw serve::OptionError(std::string("--prefill-attn onednn: oneDNN's attention is built for head_dim 256 with the gate (qwen35); arch ") + name +
                              " takes auto|exact|fast|int8|int8-fast");
@@ -174,7 +173,7 @@ ModelOptions model_options(const serve::Options &o, bool flint) {
     mo.mtp_from = o.drafter_mtp_from;  // both drafters
     mo.dflash_dense_bytes = o.drafter_int4 != 0 ? 4 : 1;  // q, o, gate | up, down as int4 (RTN at load)
   }
-  mo.lora_dir = o.lora;  // the PEFT LoRA adapter (qwen35 / llama; flint is rejected in resolve)
+  mo.lora_dir = o.lora;  // (an arch outside serve_entry's lora_archs never gets here with one)
   // Depth 4..6 needs a 5- to 7-row verify: raise the GDN pending logs to 8 rows. DFlash / DSpine already do.
   if (o.drafter != 0 && o.drafter_model.empty() && o.mtp_depth > 3) mo.rows8 = true;
   std::vector<int> want;
@@ -194,6 +193,25 @@ ModelOptions model_options(const serve::Options &o, bool flint) {
 // format and the prefill route.
 // Not modelled: another process's VRAM, a card that is not idle. A request the load would refuse (one max context of KV
 // does not fit) throws with the context that does.
+// --lora: the adapter opened and placed on the host (no device, no tensor data), and the VRAM it takes per card. What
+// the runtime cannot serve is an OptionError here, before the model loads, not an exception out of a half-built one.
+struct LoraVram {
+  double weights_gib = 0;  // the packed A / B
+  double scratch_gib = 0;  // the deltas' scratch and the MLP's fp32 gate | up of a prompt call (its unfused path)
+};
+LoraVram lora_vram(const serve::Options &o, const Config &c, int cards, int chunk) {
+  if (o.lora.empty()) return {};
+  constexpr double G = 1073741824.0;
+  try {
+    const model::Adapter adapter = model::Adapter::open(o.lora, c.prefix + "layers.");
+    const LoraPlan p = lora_plan(c, adapter, cards);
+    const double gate_up = static_cast<double>(chunk) * 2 * (c.inter / cards) * 4;
+    return {static_cast<double>(p.weight_bytes()) / G, (static_cast<double>(p.scratch_bytes(chunk)) + gate_up) / G};
+  } catch (const std::runtime_error &e) {
+    throw serve::OptionError(std::string("--lora: ") + e.what());
+  }
+}
+
 std::string plan_of(const serve::Options &opt, const model::ModelConfig &cfg, std::string_view arch_id) {
   constexpr double G = 1073741824.0;
   const serve::Options o = resolve(opt, arch_id);
@@ -283,6 +301,8 @@ std::string plan_of(const serve::Options &opt, const model::ModelConfig &cfg, st
   const serve::VisionPlan vp = serve::vision_plan(o, cfg, C);
   if (vp.on) staged += vp.max_gib();
   m.scratch_gib += staged;
+  const LoraVram lora = lora_vram(o, c, C, chunk);
+  m.weights_gib += lora.weights_gib, m.scratch_gib += lora.scratch_gib;
   // arch flint: the sliding layers' rings, apart from the pool's pages (AttnSet::ring_pages at Model's ring rows)
   double rings = 0;
   if (flint && c.window > 0) {
@@ -346,6 +366,8 @@ class Backend final : public serve::Backend {
       throw serve::OptionError("--vision 1: arch " + std::string(arch_id) + " has no image input");
     const serve::VisionPlan vp = serve::vision_plan(o_, cfg, o_.tp == 1 ? 1 : 2);
     ModelOptions mo = model_options(o_, flint);
+    if (!o_.lora.empty())  // a bad adapter ends the start here (exit 2), before the cards are opened
+      lora_vram(o_, arch_id == "llama" ? arch::llama::parse_config(cfg) : Config::parse(cfg), o_.tp == 1 ? 1 : 2, mo.prefill_chunk);
     loader_ = std::make_unique<l0::Loader>(l0::Loader::open());
     fab_ = std::make_unique<Fabric>(*loader_, serve::cards_for(*loader_, o_.tp, o_.card, arch_id, true), false);  // no queue profiling
     mo.loader = loader_.get();
@@ -444,6 +466,10 @@ class Backend final : public serve::Backend {
     std::fprintf(stderr, "server: %s model loaded in %.1f s (%s); %d slots x %lld tokens, KV %s, prefill chunk %d (attention %s, W4 %s), lm_head %s, W4 split %d items; %s\n",
                  what, m.load_seconds(), tp_desc.c_str(), m.slots(), static_cast<long long>(m.capacity()), o_.kv.c_str(), m.prefill_chunk(), o_.prefill_attn.c_str(),
                  o_.prefill_w4.c_str(), head_desc.c_str(), o_.w4_items, drafter.c_str());
+    if (const LoraSet *lora = m.lora())
+      std::fprintf(stderr, "server: LoRA adapter %s (base %s): rank %d, scale %g, %zu matrices, %.2f GiB per card; every request runs it\n", lora->name().c_str(),
+                   lora->base_model().empty() ? "not named" : lora->base_model().c_str(), lora->plan().rank, static_cast<double>(lora->plan().scale),
+                   lora->plan().at.size(), static_cast<double>(lora->bytes_per_card()) / 1073741824.0);
     serve::log_rope(m.capacity(), m.config().max_positions, m.yarn_factor(),
                     arch_ == "flint" ? "its rotary layers attend within a window, its full-attention layers have no rotary" : nullptr, m.rope_tiers() > 1);
     if (m.rope_tiers() > 1) {
@@ -487,7 +513,8 @@ serve::BackendEntry serve_entry() {
           [](const serve::Options &o, const model::ModelConfig &cfg, std::string_view arch_id) -> std::unique_ptr<serve::Backend> {
             return std::make_unique<Backend>(o, cfg, arch_id);
           },
-          plan};
+          plan,
+          {"qwen35", "llama"}};  // LoRA adapters: the dense trunks (flint's MoE blocks have no adapter path)
 }
 
 }  // namespace xenithium::arch::qwen35

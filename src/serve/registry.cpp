@@ -1,4 +1,5 @@
 // Xenithium · the serving backend registry: one line per runtime (serve/backend.hpp).
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -16,10 +17,26 @@ const std::vector<BackendEntry> &backend_registry() {
   return entries;
 }
 
+namespace {
+
+// --lora on an arch whose runtime has no adapter path: refused here, once, for every runtime.
+void check_lora(const BackendEntry &e, const Options &opt, std::string_view arch_id) {
+  if (opt.lora.empty() || std::find(e.lora_archs.begin(), e.lora_archs.end(), arch_id) != e.lora_archs.end()) return;
+  std::string have;
+  for (const auto &entry : backend_registry())
+    for (const auto a : entry.lora_archs) have += (have.empty() ? "" : ", ") + std::string(a);
+  throw OptionError("--lora: arch " + std::string(arch_id) + " has no LoRA adapter path (archs that do: " + (have.empty() ? "none" : have) + ")");
+}
+
+}  // namespace
+
 std::unique_ptr<Backend> open_backend(const Options &opt, const model::ModelConfig &cfg, std::string_view arch_id) {
   for (const auto &e : backend_registry())
     for (const auto a : e.archs)
-      if (a == arch_id) return e.open(opt, cfg, arch_id);
+      if (a == arch_id) {
+        check_lora(e, opt, arch_id);
+        return e.open(opt, cfg, arch_id);
+      }
   throw OptionError("no serving adapter for arch " + std::string(arch_id));
 }
 
@@ -28,6 +45,7 @@ std::string plan_backend(const Options &opt, const model::ModelConfig &cfg, std:
     for (const auto a : e.archs)
       if (a == arch_id) {
         if (!e.plan) throw OptionError("--plan: the " + std::string(e.name) + " runtime has no memory plan (its weights are all in VRAM)");
+        check_lora(e, opt, arch_id);
         return e.plan(opt, cfg, arch_id);
       }
   throw OptionError("no serving adapter for arch " + std::string(arch_id));

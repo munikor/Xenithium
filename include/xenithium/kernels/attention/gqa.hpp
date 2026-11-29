@@ -39,9 +39,9 @@
 
 #include "xenithium/kernels/gemm/dense.hpp"
 #include "xenithium/kernels/attention/qsa.hpp"  // QsaKv, the page / rope constants, the host references
+#include "xenithium/kernels/gemm/lora.hpp"
 #include "xenithium/kernels/gemm/w4a16_gemm.hpp"
 #include "xenithium/kernels/comm/wire.hpp"
-#include "xenithium/kernels/lora.hpp"
 
 namespace xenithium::kernels {
 
@@ -118,6 +118,17 @@ struct GqaShape {
   int v_scale_bytes() const { return kv == QsaKv::i8v4 ? head_dim / 32 * 2 : 4; }
 };
 
+// A layer's low-rank (LoRA) deltas on this card's projections (gemm/lora.hpp; an absent module keeps nulls). q / k / v
+// read the layer's input x and land in the fp32 q|k|v projection before the norms / rope, each at its section's column
+// offset (LoraModule::out_off); o reads the attention output and lands in the fp32 partial before the two-card sum, so
+// the cards' deltas meet in the sum the layer already makes. scratch: the card's, shared by every layer (the calls run
+// in order on the card's queue).
+struct GqaLora {
+  LoraModule q, k, v, o;
+  LoraScratch *scratch = nullptr;
+  bool qkv() const { return q.present() || k.present() || v.present(); }
+};
+
 struct GqaWeights {
   // Arch flint: this card's q heads' sink logits (bf16 [hq], device): softmax over the scores and the sink, which
   // attends to nothing (o = sum p v / (sum p + exp(sink - m))). Null: none.
@@ -128,6 +139,9 @@ struct GqaWeights {
   // Dense projections of the same layout (the qwen35 MTP drafter's bf16 layer, stored int8 per row or bf16) in
   // place of qkv / o when valid (dense_gemm in gqa_decode, pf_dense in gqa_kv_rows); the W4 fields then stay empty.
   DenseWeights qkv_d, o_d;
+  // The layer's adapter deltas (null: none, the layer runs exactly as without the field). gqa_decode, gqa_rows and
+  // gqa_rows_o add them; a caller that runs the q|k|v projection itself (sc.qkv_ready) adds them with gqa_lora_qkv.
+  const GqaLora *lora = nullptr;
   bool dense() const { return qkv_d.valid(); }
   int qkv_n() const { return dense() ? qkv_d.n : qkv.n; }  // the projection's columns = its row stride in the scratch
   int qkv_k() const { return dense() ? qkv_d.k : qkv.k; }
@@ -258,12 +272,9 @@ float gqa_page_score_ref(const float *q, const float *kmin, const float *kmax);
 // x bf16 [8][hidden] (rows < `rows` live, the rest finite); out bf16 [rows][hidden]. rope: device bf16
 // [>= cache.max_tokens][64]. wire: null with one card. Every row computes what a step of its own
 // sequence alone computes for it, bit for bit. grp() 6 (Qwen3.8-27B: 24 q / 4 kv heads) or 12.
-// lora (null: no adapter): the layer's q / k / v / o deltas (one LoraLayer for this card) added to the fp32 qkv
-// projection (sc.y, before the norms / rope) and the o partial (sc.partial, before the sum); lora_sc the card's
-// scratch (mid + delta). The q / k / v deltas share the input x; their B rows sit at the q | k | v offsets of sc.y.
 GqaEvents gqa_decode(sycl::queue &q, const GqaShape &s, int rows, const gqa_bf16 *x, const GqaWeights &w, const GqaCache &c,
                      const gqa_bf16 *rope, const GqaStep &step, const GqaScratch &sc, const PairWire *wire, int wire_parity, gqa_bf16 *out,
-                     int qkv_ks = 0, int o_ks = 0, const LoraLayer *lora = nullptr, LoraScratch *lora_sc = nullptr);
+                     int qkv_ks = 0, int o_ks = 0);
 
 // After a tree step, the accepted path's K / V rows to their final slots. In each listed cache (one
 // card's attention layers), for every kv head, the token at slot position p0 + from[i] moves to p0 + to[i], i ascending
@@ -351,20 +362,20 @@ struct GqaRowsScratch {
 // select (above): the page selection; pages 0 = dense. The fa body at grp 6 / head_dim 256 only, int8 or bf16
 // KV, with the cache's bounds and sc.sel.
 inline constexpr int kGqaAttnBatch = 0, kGqaAttnBlock = 1, kGqaAttnStaged = 2, kGqaAttnFa = 3, kGqaAttnSdpa = 4;
-// lora (null: no adapter): the layer's q / k / v / o deltas (one LoraLayer for this card); the q / k / v deltas are
-// added to sc.y after the projection (only when sc.qkv_ready is false: the projection ran here), the o delta in
-// gqa_rows_o. lora_sc the card's scratch.
 GqaEvents gqa_rows(sycl::queue &q, const GqaShape &s, int m, const gqa_bf16 *x, const GqaWeights &w, const GqaCache &c, const gqa_bf16 *rope,
                    const int32_t *pos4, int pos0, const GqaRowsScratch &sc, const PairRowsWire *wire, int wire_parity, gqa_bf16 *out,
                    int attn = kGqaAttnFa, int rows_per_group = 0, bool p_lo = true, int qk = 0, const GqaRowsSelect &select = {},
-                   const GqaTrainedPrefill *trained = nullptr, const LoraLayer *lora = nullptr, LoraScratch *lora_sc = nullptr);
+                   const GqaTrainedPrefill *trained = nullptr);
 // gqa_rows' last stage alone: the o projection of sc.attn's m rows into sc.partial and the
 // two-card sum (or, wire->split, the partial left for the caller). One prefill call that carries the rows of several
 // sequences runs gqa_rows per sequence with sc.o_later (its own cache and positions, its rows of y / attn at their
 // offset, the other scratch shared: the calls run in order on the queue) and this once over all rows.
-// lora (null: no adapter): the layer's o delta (lora->o) added to sc.partial after the o projection, before the sum.
 GqaEvents gqa_rows_o(sycl::queue &q, const GqaShape &s, int m, const GqaWeights &w, const GqaRowsScratch &sc, const PairRowsWire *wire, int wire_parity,
-                     gqa_bf16 *out, const LoraLayer *lora = nullptr, LoraScratch *lora_sc = nullptr);
+                     gqa_bf16 *out);
+// The q / k / v deltas of w.lora for m rows of x (the layer's input, bf16 [m][hidden]) into y, the fp32 q|k|v projection
+// of those rows (row stride w.qkv_n()): for a caller that ran the projection itself. Returns the last launch's event
+// (the default event when the layer has none).
+sycl::event gqa_lora_qkv(sycl::queue &q, int m, const gqa_bf16 *x, const GqaWeights &w, float *y);
 // Only the K / V of m consecutive rows (the MTP drafter's prefill pass): the q|k|v projection over the rows
 // (pf_dense for dense weights, w4a16_gemm_pf for W4) and prep (norms, rope, the cache writes of every row; q to sc.q);
 // no attention. Slot 0, positions pos0 + r (pos4: gqa_rows' words). Returns the qkv and prep events.

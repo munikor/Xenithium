@@ -1,4 +1,7 @@
-// Xenithium · LoRA adapter deltas: out += scale · B·(A·x) at the existing GEMM outputs.
+// Xenithium · low-rank (LoRA) deltas: out += scale · B·(A·x) at the existing GEMM outputs.
+// An op of the gemm family: it knows one delta (LoraModule), not which projection of which model it adapts. The
+// kernels that own a projection carry their deltas beside its weights (attention/gqa.hpp GqaLora, an arch's MLP).
+// The host reference is gemm/lora_ref.hpp.
 // A and B are the PEFT adapter matrices (bf16) packed in the dense bf16 layout (pack_dense_bf16):
 // A is [r16][k] (DenseWeights n=r16, k) and B is [n][r16] (n, k=r16). r is padded to r16 = ceil(r/16)·16
 // (the dense body needs n % 16 == 0). The mid (A·x) is formed in fp32, rounded to bf16 once (as the
@@ -33,15 +36,6 @@ struct LoraModule {
   bool present() const { return a && b && r16 > 0 && k > 0 && n > 0; }
 };
 
-// One layer's LoRA deltas for one card: the GQA (q/k/v/o) and MLP (gate/up/down) modules. A module is
-// present when the adapter carries its tensor; an absent module (a layer the adapter does not touch, or a
-// module it does not target) keeps nulls and lora_apply skips it.
-struct LoraLayer {
-  LoraModule q, k, v, o;      // GQA: column-parallel q/k/v, row-parallel o
-  LoraModule gate, up, down;  // MLP: column-parallel gate/up, row-parallel down
-  bool any() const { return q.present() || k.present() || v.present() || o.present() || gate.present() || up.present() || down.present(); }
-};
-
 // Per-card scratch reused across every layer and module: the mid (A·x, fp32 then bf16) and the delta (B·mid).
 // Sized to the adapter's r16 and the largest module output (hidden); one per card. rows: the rows each buffer holds;
 // a decode call writes row_shape(m) of them (the dense GEMM's shape), a prefill call m.
@@ -63,6 +57,6 @@ sycl::event lora_accum(sycl::queue &q, int m, int n, int ld, const float *delta,
 // section of the qkv projection or gate | up of the MLP). m <= 64 runs the decode dense_gemm; m > 64 the prefill
 // pf_dense. x must hold bf16 values: an input its producer wrote as codes only (w4a16_pf_codes_only) throws
 // std::logic_error. Returns the last launch's event.
-sycl::event lora_apply(sycl::queue &q, int m, const bf16 *x, const LoraModule &lm, float *out, int out_ld, LoraScratch &sc, int ksplit);
+sycl::event lora_apply(sycl::queue &q, int m, const bf16 *x, const LoraModule &lm, float *out, int out_ld, LoraScratch &sc, int ksplit = 0);
 
 }  // namespace xenithium::kernels

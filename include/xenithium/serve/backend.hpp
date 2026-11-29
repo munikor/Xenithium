@@ -64,6 +64,9 @@ struct BackendEntry {
   // --plan: the load's memory plan as one JSON object (plan_json's fields), from the checkpoint headers and the options
   // alone - no device, no model load. nullptr = the runtime has no plan (the server says so).
   std::string (*plan)(const Options &opt, const model::ModelConfig &cfg, std::string_view arch_id) = nullptr;
+  // The archs (of `archs`) whose runtime places a LoRA adapter (--lora). Empty = none: open_backend / plan_backend
+  // refuse the option for every other arch, so a runtime without adapter code never ignores it.
+  std::vector<std::string_view> lora_archs = {};
 };
 
 const std::vector<BackendEntry> &backend_registry();
