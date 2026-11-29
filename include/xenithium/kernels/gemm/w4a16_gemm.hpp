@@ -189,5 +189,9 @@ void w4a16_pf_a8_input_clear(sycl::queue &q);
 // call on such an h whose codes are gone throws (std::logic_error); other readers of h would read stale values.
 // Process-wide; the caller sets it around its GLU calls.
 void w4a16_pf_set_h_codes_only(bool on);
+// Whether a (pitch lda, k columns) on q's device lies in rows their producer wrote as codes only (w4a16_pf_a8_input's
+// codes_only, w4a16_pf_set_h_codes_only's h): their bf16 values are stale. For a reader that is not a W4A8 GEMM (a side
+// path beside the trunk's product) to refuse such an input instead of computing on the stale values.
+bool w4a16_pf_codes_only(sycl::queue &q, const sycl::ext::oneapi::bfloat16 *a, int lda, int k);
 
 }  // namespace xenithium:kernels

@@ -115,7 +115,8 @@ void Mlp::gate_up_rows(int c, int lo, int rows, const bf16 *x, const MlpWeights 
     kernels::w4a16_pf_a8_input_clear(q);
     return;
   }
-  kernels::w4a16_pf_set_h_codes_only(true);  // h's only reader is down (run_rows); on W4A8 it takes the codes
+  // The gate | up delta is applied above; a down delta reads the bf16 h, so h is then written in full (not codes only).
+  kernels::w4a16_pf_set_h_codes_only(!(ll && ll->down.present()));  // else h's only reader is down (run_rows); on W4A8 it takes the codes
   ev_[static_cast<size_t>(c)].gu = ev_[static_cast<size_t>(c)].silu =
       kernels::w4a16_gemm_pf_swiglu(q, rows, x + static_cast<size_t>(lo) * hidden_, hidden_, w.gate_up.w, w.gate_up.scales,
                                     r.h + static_cast<size_t>(lo) * ipc_, ipc_, ipc_, hidden_);
@@ -143,8 +144,8 @@ void Mlp::run_rows(int m, const std::vector<const bf16 *> &x, const std::vector<
       // h filled by gate_up_rows (its gate | up delta applied there)
     } else if (fused && !gu_lora) {
       // h's only reader is down below; on W4A8 it takes the codes (a split down starts at row m / 2: codes are found
-      // from a row that is a multiple of 4)
-      const bool codes_only = !send || (m / 2) % 4 == 0;
+      // from a row that is a multiple of 4). A down delta reads the bf16 h: written in full then.
+      const bool codes_only = (!send || (m / 2) % 4 == 0) && !dn_lora;
       kernels::w4a16_pf_set_h_codes_only(codes_only);
       ev_[c].gu = ev_[c].silu = kernels::w4a16_gemm_pf_swiglu(q, m, x[c], hidden_, w[c].gate_up.w, w[c].gate_up.scales, r.h, ipc_, ipc_, hidden_);
       kernels::w4a16_pf_set_h_codes_only(false);

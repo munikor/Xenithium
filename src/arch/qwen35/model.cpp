@@ -2823,6 +2823,16 @@ bool Model::pf_step(int layers) {
   }
   // trained QSA layers project the bf16 xn of every row (the selector index): their input norm stays on both cards' rows, not codes-only
   auto qsa_xn = [&](int l) { return trained_qsa3_ && trained_qsa_layer_[l] >= 0; };
+  // an adapted projection adds its delta from the bf16 xn (kernels::lora_apply): the norm before it writes xn in full,
+  // not codes only (every card carries the same modules: card 0 answers for all)
+  auto lora_qkv = [&](int l) {
+    const k::LoraLayer *ll = lora_layer(0, l);
+    return ll && (ll->q.present() || ll->k.present() || ll->v.present());
+  };
+  auto lora_gu = [&](int l) {
+    const k::LoraLayer *ll = lora_layer(0, l);
+    return ll && (ll->gate.present() || ll->up.present());
+  };
   // The norms on their owner's rows (PfNorm): a norm whose xn feeds only W4A8 GEMMs (attention and dense MLP inputs) runs
   // on each card's own rows and the cards swap the codes (half the norm work, half the bytes of the bf16 sum's back
   // copy); the residual's peer rows then go stale, and the next norm that needs them (a GDN input, a DFlash feature
@@ -2871,8 +2881,8 @@ bool Model::pf_step(int layers) {
         };
       }
       // an attention layer's xn feeds only its q|k|v GEMM (the GDN's a / b dots read the bf16 xn)
-      pf_norm(static_cast<int>(c), m, l > 0 ? cd.pf_mlp : nullptr, cd.in_norm[l], pend_in, proj, full && rows_mode && !opt_.prefill_attn_slices && pf_codes_only(m) && !qsa_xn(l),
-              in_mode);
+      pf_norm(static_cast<int>(c), m, l > 0 ? cd.pf_mlp : nullptr, cd.in_norm[l], pend_in, proj,
+              full && rows_mode && !opt_.prefill_attn_slices && pf_codes_only(m) && !qsa_xn(l) && !lora_qkv(l), in_mode);
       if (trained_qsa3_ && trained_qsa_layer_[l]>=0) {
         if(multi) {
           for(const auto &sg:pf_.segs) if(qsa_covered_[sg.slot]>=0 && !(full && use_merged_plan(sg)))
@@ -3052,8 +3062,8 @@ bool Model::pf_step(int layers) {
       std::function<void(int, int)> proj;
       if (pre_mid) proj = [&, c](int lo, int hi) { mlp_->gate_up_rows(static_cast<int>(c), lo, hi - lo, cards_[c]->pf_xn, mw[c], lora_layer(static_cast<int>(c), l), lora_scratch(static_cast<int>(c))); };
       // the dense MLP's xn feeds only its gate|up GEMM
-      pf_norm(static_cast<int>(c), m, cards_[c]->pf_mix, cards_[c]->post_norm[l], pend_mid, proj, !moe_l && mlp_ && !opt_.prefill_slices && pf_codes_only(m),
-              pend_mid ? post_mode : PfNorm::both);
+      pf_norm(static_cast<int>(c), m, cards_[c]->pf_mix, cards_[c]->post_norm[l], pend_mid, proj,
+              !moe_l && mlp_ && !opt_.prefill_slices && pf_codes_only(m) && !lora_gu(l), pend_mid ? post_mode : PfNorm::both);
     }
     if (!pend_mid && post_mode != PfNorm::both) throw std::logic_error("qwen35 model: an owner's-rows norm without its pending sum");
     stale = post_mode == PfNorm::owner;

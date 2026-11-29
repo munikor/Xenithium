@@ -5,6 +5,7 @@
 
 #include <stdexcept>
 
+#include "xenithium/kernels/gemm/w4a16_gemm.hpp"
 #include "xenithium/kernels/rows.hpp"
 
 namespace xenithium::kernels {
@@ -34,6 +35,8 @@ sycl::event lora_apply(sycl::queue &q, int m, const bf16 *x, const LoraModule &l
   DenseWeights a{reinterpret_cast<const void *>(lm.a), nullptr, DenseKind::bf16, lm.r16, lm.k};
   DenseWeights b{reinterpret_cast<const void *>(lm.b), nullptr, DenseKind::bf16, lm.n, lm.r16};
   if (!a.valid() || !b.valid()) throw std::invalid_argument("lora_apply: A / B do not pack (n and k multiples of 16)");
+  if (w4a16_pf_codes_only(q, x, lm.k, lm.k))  // (the prefill norms and the fused GLU under W4A8: their bf16 rows are stale)
+    throw std::logic_error("lora_apply: an input written as codes only (w4a16_pf_a8_input / w4a16_pf_set_h_codes_only) has no bf16 values to read");
   sycl::event e;
   if (m <= kMaxShape) {  // a decode step (rows 1..64): the dense GEMM
     e = dense_gemm(q, m, x, a, sc.mid_f32, ksplit);

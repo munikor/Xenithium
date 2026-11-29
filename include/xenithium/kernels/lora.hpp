@@ -59,7 +59,8 @@ sycl::event lora_accum(sycl::queue &q, int m, int n, int ld, const float *delta,
 // mid = A·x, mid_b16 = bf16(mid), delta = B·mid_b16, out[out_off .. out_off + n) += scale·delta (out row stride out_ld:
 // the target buffer's stride, which differs from n when the module's columns sit inside a wider row, e.g. the q/k/v
 // section of the qkv projection or gate | up of the MLP). m <= 64 runs the decode dense_gemm; m > 64 the prefill
-// pf_dense. Returns the last launch's event.
+// pf_dense. x must hold bf16 values: an input its producer wrote as codes only (w4a16_pf_codes_only) throws
+// std::logic_error. Returns the last launch's event.
 sycl::event lora_apply(sycl::queue &q, int m, const bf16 *x, const LoraModule &lm, float *out, int out_ld, LoraScratch &sc, int ksplit);
 
 }  // namespace xenithium::kernels

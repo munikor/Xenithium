@@ -1090,6 +1090,7 @@ void w4a16_pf_a8_input_clear(sycl::queue &q) {
   g_a8.hscr[q.get_device()].qused = g_a8.hscr[q.get_device()].sused = 0;
 }
 void w4a16_pf_set_h_codes_only(bool on) { t_h_codes_only = on; }
+bool w4a16_pf_codes_only(sycl::queue &q, const bf16 *a, int lda, int k) { return codes_only_h(q.get_device(), a, lda, k); }
 void w4a16_pf_a8_reserve(sycl::queue &q, int max_m, int max_k) {
   std::lock_guard<std::mutex> lk(g_a8.mu);
   A8Scr &sc = g_a8.scr[q.get_device()];
