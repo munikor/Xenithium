@@ -43,13 +43,15 @@ struct LoraLayer {
 };
 
 // Per-card scratch reused across every layer and module: the mid (A·x, fp32 then bf16) and the delta (B·mid).
-// Sized to the adapter's r16 and the largest module output (hidden); one per card.
+// Sized to the adapter's r16 and the largest module output (hidden); one per card. rows: the rows each buffer holds;
+// a decode call writes row_shape(m) of them (the dense GEMM's shape), a prefill call m.
 struct LoraScratch {
-  float *mid_f32 = nullptr;  // [m][r16]
-  bf16 *mid_b16 = nullptr;   // [m][r16]
-  float *delta = nullptr;    // [m][n_max]
+  float *mid_f32 = nullptr;  // [rows][r16]
+  bf16 *mid_b16 = nullptr;   // [rows][r16]
+  float *delta = nullptr;    // [rows][n_max]
   int r16 = 0;
   int n_max = 0;
+  int rows = 0;
 };
 
 // dst[r][c] = bf16(src[r][c]) for r < m, c < n (round to nearest even, as the engine's activations).

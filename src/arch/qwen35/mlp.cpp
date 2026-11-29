@@ -97,6 +97,12 @@ void Mlp::reserve_rows(int rows_max, const std::vector<bf16 *> &h, const std::ve
   rows_max_ = rows_max;
 }
 
+void Mlp::reserve_rows_gu() {
+  if (rows_max_ < 1) throw std::logic_error("qwen35 mlp: reserve_rows_gu after reserve_rows");
+  for (size_t c = 0; c < rows_.size(); ++c)
+    if (!rows_[c].gu) rows_[c].gu = static_cast<float *>(fab_.alloc(c, std::max<size_t>(static_cast<size_t>(rows_max_) * 2 * ipc_ * 4, 4096)));
+}
+
 void Mlp::gate_up_rows(int c, int lo, int rows, const bf16 *x, const MlpWeights &w, const kernels::LoraLayer *ll, kernels::LoraScratch *ls) {
   if (lo < 0 || rows < 1 || lo + rows > rows_max_) throw std::invalid_argument("qwen35 mlp: gate_up_rows past reserve_rows");
   Rows &r = rows_[static_cast<size_t>(c)];

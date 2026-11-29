@@ -50,7 +50,8 @@ class LoraAdapter {
   float scale() const { return scale_; }
   const kernels::LoraLayer &layer(int card, int layer) const { return layers_.at(static_cast<size_t>(card) * geom_.layers + layer); }
 
-  // The per-card scratch (mid + delta), sized to m_max rows; called once after load, before any step.
+  // The per-card scratch (mid + delta) for calls of up to m_max rows (never under a decode step's largest shape);
+  // called once after load, before any step.
   void reserve_scratch(Fabric &fab, int m_max);
   kernels::LoraScratch &scratch(int card) { return sc_.at(static_cast<size_t>(card)); }
   kernels::LoraScratch &scratch(int card) const { return sc_.at(static_cast<size_t>(card)); }

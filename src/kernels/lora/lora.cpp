@@ -31,6 +31,7 @@ sycl::event lora_apply(sycl::queue &q, int m, const bf16 *x, const LoraModule &l
   if (m < 1) throw std::invalid_argument("lora_apply: m >= 1");
   if (!lm.present()) return sycl::event{};
   if (lm.r16 > sc.r16 || lm.n > sc.n_max) throw std::invalid_argument("lora_apply: the scratch is short of the module");
+  if ((m <= kMaxShape ? row_shape(m) : m) > sc.rows) throw std::invalid_argument("lora_apply: the scratch is short of the call's rows");
   if (out_ld < lm.n + lm.out_off) throw std::invalid_argument("lora_apply: the out stride is short of the module's columns");
   DenseWeights a{reinterpret_cast<const void *>(lm.a), nullptr, DenseKind::bf16, lm.r16, lm.k};
   DenseWeights b{reinterpret_cast<const void *>(lm.b), nullptr, DenseKind::bf16, lm.n, lm.r16};

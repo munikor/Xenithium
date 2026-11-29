@@ -412,6 +412,9 @@ int main() {
       fab.compute(c).wait_and_throw();
       std::vector<float> got(init.size());
       fab.copy(c).copy(got.data(), d_out, got.size() * 4, true);
+      // the scratch holds a decode step's largest shape (64 rows), whatever was asked: a longer call throws before any launch
+      expect(throws([&] { k::lora_apply(fab.compute(c), 100, d_x, lm, d_out, old, ad.scratch(c), 0); }), "scratch: a call past the reserved rows throws");
+      expect(ad.scratch(c).rows == k::kMaxShape, "scratch: reserved for 16 rows it holds the largest decode shape");
       fab.release(d_x);
       fab.release(d_out);
       expect(got == init, "zero adapter: lora_apply leaves the output bit-identical (the delta is exactly 0)");

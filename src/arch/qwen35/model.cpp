@@ -548,8 +548,10 @@ Model::Model(Fabric &fab, const std::string &dir, const ModelOptions &opt) : fab
     }
     mlp_->reserve_rows(opt.prefill_chunk, h, w);
   }
-  if (lora_)  // the adapter's per-card scratch (mid + delta), sized to the largest prefill chunk
-    lora_->reserve_scratch(fab, std::max(rows_max_, opt.prefill_chunk));
+  if (lora_) {  // the adapter's per-card scratch (mid + delta), sized to the largest prefill chunk
+    lora_->reserve_scratch(fab, opt.prefill_chunk);
+    if (mlp_ && !opt.prefill_slices) mlp_->reserve_rows_gu();  // gate / up deltas take the unfused gate | up at every prompt call
+  }
   if (!opt.dflash_dir.empty()) {  // the DFlash 2 drafter (own store, context rings, scratch; the target's embedding, lm_head)
     if (opt.prefill_slices) throw std::invalid_argument("qwen35 model: the drafter needs the many-row prefill (prefill_slices false)");
     DFlashOptions dop;

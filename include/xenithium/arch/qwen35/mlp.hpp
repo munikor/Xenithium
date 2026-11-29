@@ -69,6 +69,10 @@ class Mlp {
   // [rows_max][ipc] bf16 for h (the model's shared stage scratch; not released here). wire (optional, one per card): the
   // caller's rows wire for the reduce (the model's mixer wire, its parity passed to run_rows), no own mailbox.
   void reserve_rows(int rows_max, const std::vector<bf16 *> &h = {}, const std::vector<const kernels::PairRowsWire *> &wire = {});
+  // The many-row fp32 gate | up scratch now (after reserve_rows) instead of on the first unfused run_rows: for a load
+  // that always takes the unfused path (an adapter's gate / up deltas), so the bytes are booked before the KV pool is
+  // fitted to the VRAM left.
+  void reserve_rows_gu();
   // m rows (<= rows_max) on every card: gu = w4a16_gemm_pf -> swiglu -> down w4a16_gemm_pf -> pair_reduce_rows into
   // out[c] bf16 [m][H]. The same rounding points as run(); the GEMMs sum k in another order (fp32 only).
   // reduce false: leave the fp32 partial in rows_part(c) for the caller's split sum; out unused.

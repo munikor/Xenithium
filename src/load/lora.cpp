@@ -342,11 +342,13 @@ LoraAdapter::~LoraAdapter() {
 void LoraAdapter::reserve_scratch(Fabric &fab, int m_max) {
   if (m_max < 1) throw std::invalid_argument("lora: m_max >= 1");
   sc_.assign(C_, kernels::LoraScratch{});
-  const int rows = std::max(kernels::row_shape(m_max), m_max);  // decode runs at its row shape (<= 64); a prefill chunk runs at m rows
+  // a decode call writes its row shape's rows (up to kMaxShape, whatever the prompt chunk), a prefill call m rows
+  const int rows = std::max(kernels::kMaxShape, m_max);
   for (int c = 0; c < C_; ++c) {
     auto &sc = sc_[static_cast<size_t>(c)];
     sc.r16 = r16_;
     sc.n_max = n_max_;
+    sc.rows = rows;
     sc.mid_f32 = static_cast<float *>(fab.alloc(static_cast<size_t>(c), static_cast<size_t>(rows) * r16_ * 4));
     sc.mid_b16 = static_cast<kernels::bf16 *>(fab.alloc(static_cast<size_t>(c), static_cast<size_t>(rows) * r16_ * 2));
     sc.delta = static_cast<float *>(fab.alloc(static_cast<size_t>(c), static_cast<size_t>(rows) * n_max_ * 4));
