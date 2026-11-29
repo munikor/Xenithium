@@ -2853,7 +2853,8 @@ bool Model::pf_step(int layers) {
         const k::GqaWeights &w = attn_.w[c][l];
         const k::LoraLayer *ll = lora_layer(static_cast<int>(c), l);
         k::LoraScratch *ls = lora_scratch(static_cast<int>(c));
-        proj = [&](int lo, int hi) {
+        // ll / ls by value: pf_norm calls proj after this block's locals are gone
+        proj = [&, ll, ls](int lo, int hi) {
           k::w4a16_gemm_pf(q, hi - lo, cd.pf_xn + static_cast<size_t>(lo) * H, H, w.qkv.w, w.qkv.scales, cd.pf_gqa.y + static_cast<size_t>(lo) * w.qkv.n, w.qkv.n,
                            w.qkv.n, w.qkv.k);
           if (ll) {  // the q | k | v deltas into the fp32 qkv (before the norms / rope)
