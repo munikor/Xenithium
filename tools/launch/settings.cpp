@@ -285,15 +285,19 @@ const char *brief_of(std::string_view key) {
        "KV context (qwen35 / flint): the drafter's VRAM comes out of the auto KV pool.\n"
        "Output: the same."},
       {"XEN_LORA_ADAPTER",
-       "A PEFT LoRA adapter (a directory with `adapter_model.safetensors` + `adapter_config.json`) applied to the served model at startup, over the quantized checkpoint.\n"
+       "A PEFT LoRA adapter (a folder with `adapter_model.safetensors` + `adapter_config.json`) added to the served model at load: its low-rank deltas run beside the checkpoint's own matrices, on every request.\n"
        "\n"
-       "`empty`  no adapter (the base model)\n"
+       "`empty`  no adapter: nothing is read or booked for it, the server runs exactly as without the setting\n"
        "\n"
-       "qwen35 (Qwen3.8-27B) and llama only; the MoE trunks (flint, qwen38) refuse it.\n"
+       "- qwen35 (the dense 27B) and llama. flint and qwen38 refuse it.\n"
+       "- Plain LoRA on the attention layers' q / k / v / o and the MLP's gate / up / down. Anything else in the adapter (DoRA, rsLoRA, trained biases or embeddings, a rank or scale per module, another module) is refused at start, by name.\n"
+       "- One adapter per server. Serving the base model again takes a restart without it.\n"
+       "- The adapter must be trained on the checkpoint's own base model; the load line names the base it was trained on.\n"
        "\n"
-       "Gives: a fine-tune of the served model without re-quantising.\n"
-       "Takes: - a little VRAM per card (the A / B matrices), - a little decode / prefill time (the low-rank deltas, under 1-2 % at rank 32).\n"
-       "Output: the adapted model's logits (the base model's when the adapter is a no-op)."},
+       "Gives: a fine-tune of the served model without re-quantising it.\n"
+       "Takes (the 27B, a rank-32 adapter on all seven projections): - decode speed: about an eighth slower. - prompt reading speed: about a quarter slower on one card, a third on two. - VRAM per card: about 0.7 GiB on one card, 0.3 GiB on two.\n"
+       "KV context: the adapter's VRAM comes out of the auto KV pool.\n"
+       "Output: changes (the adapted model's replies). The drafters stay the base model's: every reply is still exactly the adapted model's, fewer guesses may land."},
       {"XEN_DRAFTER_DEFER",
        "With a block drafter: on steps where the drafter does not guess (a busy server), its catch-up work is batched per slot instead of done every step.\n"
        "\n"
@@ -1574,7 +1578,7 @@ std::vector<Spec> schema() {
     s.names = {{"3", "MTP-3 (default)"}, {"2", "MTP-2"}, {"1", "MTP-1"}, {"4", "MTP-4 (Qwen3.8-27B)"}, {"5", "MTP-5 (Qwen3.8-27B)"}, {"6", "MTP-6 (Qwen3.8-27B)"}};
   }
   {
-    auto &s = add("XEN_LORA_ADAPTER", "LoRA adapter", ad, Kind::Path);  // a PEFT adapter over the dense trunk
+    auto &s = add("XEN_LORA_ADAPTER", "LoRA adapter", ad, Kind::Path);  // (applies(): qwen35 and llama)
     s.scope = Scope::Qwen35;
     s.allow_empty = true;
     s.names = {{"", "off"}};
@@ -2579,6 +2583,7 @@ bool applies(const Spec &s, std::string_view arch) {
   if (arch == "qwen38" && (s.key == "XEN_DRAFTER_TREE" || s.key == "XEN_DRAFTER_TREE_SEQS")) return true;  // DFlash trees
   if (arch == "qwen38" && s.key == "XEN_STEP_ROWS") return true;  // Qwen38's 32-row steps
   if (trained_qsa_key(s.key)) return arch.empty() || arch == "qwen35";  // the Qwen3.8-27B's selector, not llama / flint
+  if (s.key == "XEN_LORA_ADAPTER") return arch.empty() || arch == "qwen35" || arch == "llama";  // the dense trunks (flint's MoE blocks have no adapter path)
   if (s.scope == Scope::Vision) return arch.empty() || arch == "qwen38" || arch == "qwen35";
   if (arch.empty() || s.scope == Scope::All) return true;
   return (s.scope == Scope::Qwen38 && arch == "qwen38") || (s.scope == Scope::MoE && arch == "qwen38") ||

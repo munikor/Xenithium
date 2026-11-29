@@ -72,7 +72,7 @@ the full reference.
 | --- | --- | --- | --- | --- |
 | Qwen3.8 Flash-Next | `qwen38` | 4 / 2 / 1 | `qwen38-w4a16`, `qwen38-w4a16-intel` (W4A16): [Intel/Qwen3.8-Flash-Next-W4A16-AutoRound](https://huggingface.co/Intel/Qwen3.8-Flash-Next-W4A16-AutoRound) | `qwen38-flash-next-dflash2`: [incoai/Qwen3.8-Flash-Next-DFlash2](https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2) |
 | Qwen3.8-27B (Swift-1.5) | `qwen35` | 2 / 1 | `swift15-w4a16-autoround` (W4A16): [ukisai/Swift-1.5-Qwen3.8-27b-W4A16-AutoRound](https://huggingface.co/ukisai/Swift-1.5-Qwen3.8-27b-W4A16-AutoRound/tree/main) | `qwen38-27b-dspine-b16`: [tencent/Qwen3.8-27B-DSpine-b16](https://huggingface.co/tencent/Qwen3.8-27B-DSpine-b16)<br>`qwen38-27b-dflash2`: [incoai/Qwen3.8-27B-DFlash2](https://huggingface.co/incoai/Qwen3.8-27B-DFlash2)<br>`qwen38-27b-dflash2-int4-gptq` (GPTQ int4): [Launch80/Qwen3.8-27B-DFlash2-Int4-baked-drafter](https://huggingface.co/Launch80/Qwen3.8-27B-DFlash2-Int4-baked-drafter) |
-| Qwen3.8-27B (W4A16 AutoRound) | `qwen35` | 2 / 1 | `Qwen3.8-27B-W4A16-AutoRound`: [dbirks/Qwen3.8-27B-W4A16-AutoRound](https://huggingface.co/dbirks/Qwen3.8-27B-W4A16-AutoRound) (a copy of the same export; Intel's repository is no longer public) | the same three as the row above |
+| Qwen3.8-27B (W4A16 AutoRound)<br>LoRA adapter: [muni501/Qwen3.8-27B-hermes-r32-lora](https://huggingface.co/muni501/Qwen3.8-27B-hermes-r32-lora) ([docs/lora.md](docs/lora.md)) | `qwen35` | 2 / 1 | `Qwen3.8-27B-W4A16-AutoRound`: [dbirks/Qwen3.8-27B-W4A16-AutoRound](https://huggingface.co/dbirks/Qwen3.8-27B-W4A16-AutoRound) (a copy of the same export; Intel's repository is no longer public) | the same three as the row above |
 | Qwen3.8-27B (Swift-1.5 Uncensored, GPTQ int4 baked) | `qwen35` | 2 / 1| `swift15-27b-int4-baked` (GPTQ int4 g128, int4 head and MTP layer): [Launch80/Swift-1.5-Qwen3.8-27B-Uncensored-Int4-baked](https://huggingface.co/Launch80/Swift-1.5-Qwen3.8-27B-Uncensored-Int4-baked) | `qwen38-27b-dflash2-int4-gptq` or `qwen38-27b-dflash2` (DFlash 2 only: DSpine needs a bf16 head) |
 | Nanbeige4.3-33B | `llama` | 2 / 1 | `nanbeige43-33b-int4` (int4 g32 zero-point): [Nanbeige/Nanbeige4.3-33B-INT4](https://huggingface.co/Nanbeige/Nanbeige4.3-33B-INT4) | - |
 | Recursive Flint INT4 | `flint` | 2 / 1 | `flint-int4` (MLX affine int4, 8-bit embedding): [RecursiveSI/flint-int4](https://huggingface.co/RecursiveSI/flint-int4) | `flint-dflash2` |
@@ -322,6 +322,8 @@ Chat templates: by default the checkpoint's own `chat_template.jinja` is rendere
 | --- | --- |
 | [docs/server-env.md](docs/server-env.md) | Every server setting: environment variable, flag, default, the measurements behind it |
 | [docs/launcher.md](docs/launcher.md) | The launcher TUI: screens, keys, files |
+| [docs/lora.md](docs/lora.md) | LoRA adapters on the dense models: what loads, how the deltas are placed, the measured cost |
+| [skills/lora-adapter-support/SKILL.md](skills/lora-adapter-support/SKILL.md) | For contributors' coding agents: extending adapter support (a module, an arch, a variant) step by step |
 | [docs/recommended-settings.md](docs/recommended-settings.md) | Swift-1.5 27B: the fastest measured settings per use case, and the pull request behind each |
 | [docs/bench-guide.md](docs/bench-guide.md) | How to benchmark a server with `xenithium-bench` |
 | [docs/bench.md](docs/bench.md) | The benchmark reference: options, scenarios, how each number is computed |
