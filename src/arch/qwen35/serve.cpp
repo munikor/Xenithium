@@ -32,6 +32,11 @@ namespace {
 // The settings as this arch serves them: `auto` values resolved, options the arch has no use for switched off.
 serve::Options resolve(serve::Options o, std::string_view arch_id) {
   const bool llama = arch_id == "llama", flint = arch_id == "flint";
+  if (o.kv == "int8-v4h" && (llama || flint))
+    throw serve::OptionError("--kv int8-v4h: the rotated int8-v4 KV is built for the dense 27B's attention; arch " + std::string(arch_id) + " takes int8|bf16");
+  const bool v4h = o.kv == "int8-v4h";
+  if (v4h) o.kv = "int8-v4";  // int8-v4's layout and checks; model_options reads kv_vrot
+  o.kv_vrot = o.kv_vrot || v4h;
   if (o.kv == "int8-v4" && (llama || flint))  // the 4-bit V cache: qwen38's QSA kernels + the 27B's
     throw serve::OptionError("--kv int8-v4: K int8 + V int4 is built for qwen38's and the dense 27B's attention; arch " + std::string(arch_id) + " takes int8|bf16");
   if (o.kv_split != "heads")  // qwen38's QSA kernels on four cards
@@ -122,6 +127,7 @@ ModelOptions model_options(const serve::Options &o, bool flint) {
   mo.kv_pool_tokens = o.kv_pool_tokens;
   mo.kv_lend = o.kv_lend == "on", mo.kv_lend_keep = o.kv_lend_keep;  // the wide prefill matrices' oneDNN layouts
   mo.kv = o.kv == "bf16" ? kernels::QsaKv::bf16 : o.kv == "int8-v4" ? kernels::QsaKv::i8v4 : kernels::QsaKv::i8;
+  mo.kv_vrot = o.kv_vrot;  // --kv int8-v4h (resolve)
   if (o.prefill_chunk > 0) mo.prefill_chunk = o.prefill_chunk;
   mo.threads = o.threads;
   mo.mtp = o.drafter != 0;
@@ -469,7 +475,7 @@ class Backend final : public serve::Backend {
                  std::to_string(m.drafter()->draft_vocab()) + ")";
     const char *what = arch_ == "llama" ? "llama (dense, qwen35 runtime)" : arch_ == "flint" ? "flint (MoE, qwen35 runtime, step graphs)" : "qwen35";
     std::fprintf(stderr, "server: %s model loaded in %.1f s (%s); %d slots x %lld tokens, KV %s, prefill chunk %d (attention %s, W4 %s), lm_head %s, W4 split %d items; %s\n",
-                 what, m.load_seconds(), tp_desc.c_str(), m.slots(), static_cast<long long>(m.capacity()), o_.kv.c_str(), m.prefill_chunk(), o_.prefill_attn.c_str(),
+                 what, m.load_seconds(), tp_desc.c_str(), m.slots(), static_cast<long long>(m.capacity()), o_.kv_vrot ? "int8-v4h" : o_.kv.c_str(), m.prefill_chunk(), o_.prefill_attn.c_str(),
                  o_.prefill_w4.c_str(), head_desc.c_str(), o_.w4_items, drafter.c_str());
     if (const LoraSet *lora = m.lora())
       std::fprintf(stderr, "server: LoRA adapter %s (base %s): rank %d, scale %g, %zu matrices, %.2f GiB per card; every request runs it\n", lora->name().c_str(),

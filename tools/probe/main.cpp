@@ -34,7 +34,7 @@
 // gqa35 --model DIR [--layers 3,31,63] [--kv-bytes 1|2] [--kv-v4 0|1] [--context N] [--iters I] [--dec-attn exact|fast|int8|int8-fast] qwen35: the gated full-attention
 // decode block (W4 q|k|v and o_proj, dense softmax over the whole context in splits) on real weights, both cards:
 // a ~4,200-token history with teacher-forced stage checks, then chained timing of the 16 layers at 8K-262K (or N)
-// model35 --model DIR [--tp 1|2] [--queue-prof 0|1] [--ppl a.bin,b.bin] [--rows 1,4,8,pf] [--lp-ab CASES] [--pf-checks 0|1] [--generate N] [--at P] [--context N] [--kv-bytes 1|2] [--kv-v4 0|1] [--lp-out DIR] [--lp-ref F,F] [--pf-chunk N] [--pf-slices 0|1] [--pf-attn-slices 0|1] [--pf-attn 0|1|2|3] [--pf-p-lo 0|1] [--pf-w4dq 0|1] [--pf-split 0|1] [--pf-ab CASES] [--pf-ab-prof 0|1] [--pf-reps N] [--pf-lens N,N] [--pf-calls R,R]
+// model35 --model DIR [--tp 1|2] [--queue-prof 0|1] [--ppl a.bin,b.bin] [--rows 1,4,8,pf] [--lp-ab CASES] [--pf-checks 0|1] [--generate N] [--at P] [--context N] [--kv-bytes 1|2] [--kv-v4 0|1|2] [--lp-out DIR] [--lp-ref F,F] [--pf-chunk N] [--pf-slices 0|1] [--pf-attn-slices 0|1] [--pf-attn 0|1|2|3] [--pf-p-lo 0|1] [--pf-w4dq 0|1] [--pf-split 0|1] [--pf-ab CASES] [--pf-ab-prof 0|1] [--pf-reps N] [--pf-lens N,N] [--pf-calls R,R]
 // prefix --model DIR --ppl F [--mtp DIR] [--prompt-len P] [--generate G] [--seqs TURNS] [--hot-rank F] [--snap-prepin 0|1] (the
 // qwen38 prefix cache: call boundaries, snapshot restore / fork / live resume vs cold, costs, an agent session's TTFT
 // per turn with the cache off / on / on + live; tools/probe/prefix.cpp)
@@ -1939,7 +1939,7 @@ int main(int argc, char **argv) {
     else if (a == "--pf-merge") g_pf_merge = val;
     else if (a == "--pf-merge-at") g_pf_merge_at = std::atoi(val);
     else if (a == "--mtp-defer") g_mtp_defer = std::atoi(val);
-    else if (a == "--kv-v4") g_kv_v4 = std::atoi(val) != 0;
+    else if (a == "--kv-v4") g_kv_v4 = std::atoi(val);
     else if (a == "--kv-split") {
       if (std::string(val) != "heads" && std::string(val) != "tokens") throw std::invalid_argument("--kv-split heads|tokens");
       g_kv_tokens = std::string(val) == "tokens";
