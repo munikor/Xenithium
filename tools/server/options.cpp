@@ -182,6 +182,9 @@
 // a step's rows in all; one sequence's verify rows (16 = a DSpine b16 drafter, 16-row GDN logs; 8 = an 8-block DFlash 2
 // drafter, the 8-row GDN logs; llama / flint run 8); drafts per sequence at 1, 2.. sequences.
 // --drafter-wide N [7]: with --seg-rows 16 one stream drafts 15 after N+ accepted drafts (the same output).
+// --drafter-tree-noise auto|on|off [auto]: a sampled request's DSpine tree ranks its candidates with the request's own
+// draws (score / T + the sampler's Gumbel noise at that position) instead of the tree temperature; the same
+// distribution. auto = requests sampled at arch::kTreeNoiseFromTemperature or hotter, on = every sampled request.
 // --adaptive-depth 0|1 [1]: the draft depth of each speculative step from the requests' acceptance and the step times;
 // 0 = the fixed depth per request count.
 // --unequal-segments 0|1 [1] (qwen38 with the DFlash drafter, the dense 27B with its drafter; with --adaptive-depth 1):
@@ -304,6 +307,7 @@ std::vector<Flag> flags(serve::Options &o, std::string &kv_pool) {
       {"--drafter-cut", "P", f64(o.drafter_cut)},
       {"--drafter-tree", "N", i32(o.drafter_tree)},
       {"--drafter-tree-seqs", "N", i32(o.drafter_tree_seqs)},
+      {"--drafter-tree-noise", "auto|on|off", str(o.drafter_tree_noise)},
       {"--step-rows", "0|8|16|32|64", i32(o.step_rows)},
       {"--seg-rows", "8|16", i32(o.seg_rows)},
       {"--draft-depths", "D1,D2,..", str(o.draft_depths)},
@@ -380,6 +384,7 @@ int validate(const serve::Options &o) {
       o.drafter_tree_seqs < 1 || o.drafter_tree_seqs > 8 || o.drafter_wide < 0 || o.drafter_wide > 15 || o.drafter_tree_wide < 1 || o.drafter_tree_wide > 15)
     return bad("--drafter-defer takes 0 or 8..512 rows, --drafter-cut a probability in [0, 1), --drafter-mtp-from 0..64 sequences, --drafter-tree 0..7 nodes, --drafter-tree-seqs 1..8 sequences, --drafter-wide 0..15 accepted drafts, --drafter-tree-wide 1..15 nodes");
   if (o.drafter_int4 != 0 && o.drafter_int4 != 1) return bad("--drafter-int4 takes 0 or 1");
+  if (!one_of(o.drafter_tree_noise, {"auto", "on", "off"})) return bad("--drafter-tree-noise takes auto, on or off");
   {  // Step rows
     std::vector<int> dd;
     // 0 = the model's default (qwen35 32; qwen38 16, 64 on four cards); the checks below take qwen35's 32 (qwen38 reads no

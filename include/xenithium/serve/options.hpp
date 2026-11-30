@@ -100,6 +100,9 @@ struct Options {
   double drafter_cut = 0.02;
   int drafter_tree = 7;  // DDTree: qwen35's DFlash 2 tree nodes per pass, one greedy stream (0 = the chain)
   int drafter_tree_seqs = 2;  // trees in steps of up to this many sequences (1 = one stream only)
+  // auto | on | off: a sampled request's DSpine tree scores carry its draws (DFlashOptions::tree_noise: by_temperature,
+  // always, off)
+  std::string drafter_tree_noise = "auto";
   // qwen35 step rows:
   // step_rows: a step's rows in all, 8, 16 or 32 (llama / flint run 8 at any setting; 8 needs slots <= 8);
   // seg_rows: one sequence's verify, 8 or 16 (16 = the default: a drafter trained on a 16-token block, DSpine b16;
