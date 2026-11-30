@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "xenithium/kernels/attention/gqa.hpp"
+#include "xenithium/kernels/attention/vrot.hpp"
 #include "xenithium/kernels/attention/qsa_ref.hpp"
 #include "xenithium/kernels/pack.hpp"
 #include "xenithium/kernels/rows.hpp"
@@ -40,7 +41,9 @@ void expect(bool ok, const std::string &what) {
   if (!ok) ++g_failures;
 }
 float bfr(float v) { return k::bf16_value(k::bf16_bits(v)); }
-const char *kv_name(k::QsaKv kv) { return kv == k::QsaKv::i8 ? "int8" : kv == k::QsaKv::i8v4 ? "int8-v4" : "bf16"; }
+// int8-v4h: the int8-v4 cards with V rotated (GqaShape::v_rot); the references rotate V the same way (vrot_ref)
+bool g_vrot = false;
+const char *kv_name(k::QsaKv kv) { return kv == k::QsaKv::i8 ? "int8" : kv == k::QsaKv::i8v4 ? (g_vrot ? "int8-v4h" : "int8-v4") : "bf16"; }
 
 struct BoundCmp {
   double scaled = 0, w_dev = 0, w_ref = 0;
@@ -198,6 +201,7 @@ Card make_card(xenithium::Fabric &f, int card, const Model &m, k::QsaKv kv, int 
   cd.s.cards = cards;
   cd.s.card = card;
   cd.s.kv = kv;
+  cd.s.v_rot = g_vrot && kv == k::QsaKv::i8v4;
   const auto &s = cd.s;
   const int H = s.hidden, hq = s.hq(), hkv = s.hkv();
   cd.qkv_h = slice({{&m.q, card * hq * 512, hq * 512}, {&m.kp, card * hkv * 256, hkv * 256}, {&m.vp, card * hkv * 256, hkv * 256}}, 0, H);
@@ -330,10 +334,12 @@ void check_step(std::vector<Card> &cards, const Model &m, int rows, int pos, con
         for (int j = 0; j < D; ++j) vv[j] = bfr(y[static_cast<size_t>(r) * ldy + s.q_n() + (hkv + kh) * D + j]);
         for (auto *ref : {&o, &vv}) {
           std::vector<float> want(*ref), dev(D);
-          if (s.kv == k::QsaKv::i8v4 && ref == &vv) {  // qsa_ref_v4's codes and bf16 group scales
+          if (s.kv == k::QsaKv::i8v4 && ref == &vv) {  // qsa_ref_v4's codes and bf16 group scales (int8-v4h: of the rotated row)
             std::vector<int8_t> cdd(D);
             std::vector<uint16_t> sg(D / 32);
-            k::qsa_ref_v4(ref->data(), cdd.data(), sg.data());
+            std::vector<float> vr(*ref);
+            if (s.v_rot) k::vrot_ref(vr.data(), D);
+            k::qsa_ref_v4(vr.data(), cdd.data(), sg.data());
             for (int j = 0; j < D; ++j) want[j] = static_cast<float>(cdd[j]) * k::bf16_value(sg[j / 32]);
           } else if (s.kv != k::QsaKv::bf16) {
             std::vector<int8_t> cdd(D);
@@ -362,6 +368,8 @@ void check_step(std::vector<Card> &cards, const Model &m, int rows, int pos, con
             K[static_cast<size_t>(i) * D + j] = kv_at(s, kp, ksp, toks[static_cast<size_t>(i)], kh, j);
             V[static_cast<size_t>(i) * D + j] = kv_at(s, vp, vsp, toks[static_cast<size_t>(i)], kh, j, true);
           }
+        if (s.v_rot)  // int8-v4h: the stored rows back in the original basis (H32 / sqrt 32 is its own inverse)
+          for (int i = 0; i < nt; ++i) k::vrot_ref(V.data() + static_cast<size_t>(i) * D, D);
         for (int hh = 0; hh < G; ++hh) {
           const int h = kh * G + hh;
           std::vector<double> oo(D);
@@ -1870,6 +1878,26 @@ void test_tree_v4_vs_int8(xenithium::Fabric &f, const Model &m) {
   free_card(f, cards_v4[0]);
 }
 
+// vrot_ref: H32 / sqrt(32) is orthonormal and its own inverse; it spreads a block's outlier
+void test_vrot_ref() {
+  std::mt19937 rng(77);
+  std::normal_distribution<float> nd(0.f, 1.f);
+  std::vector<float> x(256), y;
+  for (auto &v : x) v = nd(rng);
+  x[5] = 40.f;
+  y = x;
+  k::vrot_ref(y.data(), 256);
+  double nx = 0, ny = 0, mx = 0, err = 0;
+  for (int i = 0; i < 256; ++i) nx += x[i] * x[i], ny += y[i] * y[i];
+  for (int i = 0; i < 32; ++i) mx = std::max(mx, static_cast<double>(std::fabs(y[i])));
+  std::vector<float> z = y;
+  k::vrot_ref(z.data(), 256);
+  for (int i = 0; i < 256; ++i) err = std::max(err, static_cast<double>(std::fabs(z[i] - x[i])));
+  expect(std::fabs(nx - ny) < 1e-3 * nx && err < 1e-5 && mx < 12.0,
+         "int8-v4h vrot_ref: norm kept (" + std::to_string(nx) + " vs " + std::to_string(ny) + "), twice = identity (max err " + std::to_string(err) +
+             "), an outlier of 40 spread to max |y| " + std::to_string(mx) + " in its block");
+}
+
 int main(int argc, char **argv) {
   try {
     const auto loader = xenithium::l0::Loader::open();
@@ -1884,6 +1912,9 @@ int main(int argc, char **argv) {
     }
     if (argc != 1) throw std::invalid_argument("usage: xenithium-test-gqa [--tree-v4-partial]");
     const Model m12 = make_model(512, 12, 1, 37);  // 12 (qwen38's group, the 8 + 4 DPAS split)
+    // XEN_TEST_GQA_V4=1: only the int8-v4 and int8-v4h (rotated V) sections (decode, long, rows, trees)
+    const bool v4_only = [] { const char *e = std::getenv("XEN_TEST_GQA_V4"); return e && e[0] == '1'; }();
+    if (!v4_only) {
     for (const auto kv : {k::QsaKv::i8, k::QsaKv::bf16}) {
       test_decode(f, m6, kv, 1, "h 512, 12 q / 2 kv heads");
       if (two) test_decode(f, m6, kv, 2, "h 512, 12 q / 2 kv heads");
@@ -1913,12 +1944,28 @@ int main(int argc, char **argv) {
     test_rows_select(f, m6, k::QsaKv::i8);  // page-selected prefill attention
     test_rows_select(f, m6, k::QsaKv::bf16);
     test_rows_select(f, m6, k::QsaKv::i8, 71680);  // a context of more pages than a select work-group's items
+    }
     // int8-v4 KV (K int8, V int4 + a bf16 scale per 32 dims), grp 6 (the dense 27B)
+    if (v4_only) {
+      test_tree(f, m6, k::QsaKv::i8v4);
+      test_tree(f, m6, k::QsaKv::i8v4, 1, false, "int8-fast");
+    }
     test_decode(f, m6, k::QsaKv::i8v4, 1, "h 512, 12 q / 2 kv heads");
     if (two) test_decode(f, m6, k::QsaKv::i8v4, 2, "h 512, 12 q / 2 kv heads");
     test_long(f, m6, k::QsaKv::i8v4);
     test_rows(f, m6, k::QsaKv::i8v4, 1);
     if (two) test_rows(f, m6, k::QsaKv::i8v4, 2);
+    // int8-v4h: the same with V rotated per 32-dim block (the references rotate the stored rows back)
+    g_vrot = true;
+    test_vrot_ref();
+    test_decode(f, m6, k::QsaKv::i8v4, 1, "h 512, 12 q / 2 kv heads");
+    if (two) test_decode(f, m6, k::QsaKv::i8v4, 2, "h 512, 12 q / 2 kv heads");
+    test_long(f, m6, k::QsaKv::i8v4);
+    test_rows(f, m6, k::QsaKv::i8v4, 1);
+    if (two) test_rows(f, m6, k::QsaKv::i8v4, 2);
+    test_tree(f, m6, k::QsaKv::i8v4);
+    test_tree(f, m6, k::QsaKv::i8v4, 1, false, "int8-fast");
+    g_vrot = false;
   } catch (const std::exception &e) {
     std::printf("[FAIL] exception: %s\n", e.what());
     ++g_failures;

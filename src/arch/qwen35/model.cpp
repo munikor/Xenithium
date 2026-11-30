@@ -293,6 +293,14 @@ Model::Model(Fabric &fab, const std::string &dir, const ModelOptions &opt) : fab
   if (lora_)  // each attention layer's deltas ride its weights into gqa_decode / gqa_rows
     for (int c = 0; c < C; ++c)
       for (const int l : attn_.layers) attn_.w[static_cast<size_t>(c)][static_cast<size_t>(l)].lora = lora_->attn(c, l);
+  {
+    const char *e = std::getenv("XEN_KV_VROT");
+    const bool vrot = opt.kv_vrot || (e && e[0] == '1');
+    if (vrot && opt.kv != k::QsaKv::i8v4) throw std::invalid_argument("qwen35 model: the rotated V (int8-v4h, XEN_KV_VROT) is int8-v4's");
+    attn_.shape.v_rot = vrot;
+    opt_.kv_vrot = vrot;
+    if (vrot) std::fprintf(stderr, "qwen35 model: KV int8-v4h: V rotated per 32-dim block (H32 / sqrt 32) before its int4 codes\n");
+  }
   apply_a8_keep(opt_.prefill_a8_keep);  // 
   const int H = cfg_.hidden, L = cfg_.layers;
   // with DFlash a verify carries up to 8 rows of one sequence: the GDN's pending logs hold 8 rows

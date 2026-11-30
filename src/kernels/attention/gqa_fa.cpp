@@ -37,6 +37,7 @@
 #include <stdexcept>
 
 #include "xenithium/kernels/attention/gqa.hpp"
+#include "xenithium/kernels/attention/vrot.hpp"
 #include "xenithium/rt/card.hpp"
 
 namespace xenithium::kernels {
@@ -130,6 +131,7 @@ sycl::event attn_fa(sycl::queue &q, const GqaShape &s, int m, const GqaCache &c,
   constexpr int kUnits = kSubs * (kD / kUw);  // units per K (and per V) tile
   const int hq = s.hq(), hkv = s.hkv(), blocks = (m + QB - 1) / QB;
   const uint8_t *kp = c.k, *vp = c.v;
+  const bool vrot = V4 && s.v_rot;  // int8-v4h: the finish rotates o back per 32-dim block (vrot.hpp)
   const float *ksp = c.ks, *vsp = c.vs;
   const int32_t *pages = c.pages;
   const int win = FL ? s.window : 0, ring = FL ? c.ring_pages : 0;
@@ -476,6 +478,24 @@ sycl::event attn_fa(sycl::queue &q, const GqaShape &s, int m, const GqaCache &c,
             }
           }
           bf16 *op = attn + (static_cast<size_t>(row) * hq + hh) * kD;
+          if constexpr (V4) {
+            if (vrot) {  // o / l per 32-dim block, rotated back, bf16, x the gate (int8-v4: no window, the gate)
+              const float *gp = y + static_cast<size_t>(row) * ldy + hh * 2 * kD + kD;
+#pragma unroll
+              for (int dp = 0; dp < kDc; dp += 2) {
+                esimd::simd<float, 32> x;
+                x.template select<16, 1>(0) = oa.template select<16, 1>(dp * 128 + r * 16);
+                x.template select<16, 1>(16) = oa.template select<16, 1>((dp + 1) * 128 + r * 16);
+                x = x / L;
+                vrot_fwht<32>(x);
+                const esimd::simd<float, 32> a = esimd::simd<bf16, 32>(x * kVRotNorm);
+                const esimd::simd<float, 32> gt = esimd::simd<bf16, 32>(esimd::block_load<float, 32>(gp + dp * 16));
+                const esimd::simd<float, 32> sg = esimd::simd<bf16, 32>(esimd::simd<float, 32>(1.f) / (esimd::simd<float, 32>(1.f) + esimd::exp(-gt)));
+                esimd::block_store<bf16, 32>(op + dp * 16, esimd::simd<bf16, 32>(a * sg));
+              }
+              continue;
+            }
+          }
 #pragma unroll
           for (int dc = 0; dc < kDc; ++dc) {
             const esimd::simd<float, 16> ov = oa.template select<16, 1>(dc * 128 + r * 16);
@@ -505,6 +525,7 @@ sycl::event attn_fa_merge(sycl::queue &q, const GqaShape &s, int m, const int32_
   constexpr bool kGate = D == 256;
   const int hq = s.hq(), hkv = s.hkv(), blocks = (m + QB - 1) / QB, W = blocks * hkv, whole = W - tp.tail, split = tp.split;
   const float *tbuf = tp.buf;
+  const bool vrot = D == 256 && s.v_rot;  // int8-v4h: o rotated back per 32-dim block before the gate (vrot.hpp)
   const size_t items = static_cast<size_t>(tp.tail) * NI * 8;
   return q.parallel_for<GqaFaMergeK<G, QB, D>>(sycl::nd_range<1>((items + 15) / 16 * 16, 16), [=](sycl::nd_item<1> it) SYCL_ESIMD_KERNEL {
     const size_t id = it.get_global_id(0);
@@ -527,6 +548,27 @@ sycl::event attn_fa_merge(sycl::queue &q, const GqaShape &s, int m, const int32_
     float L = 0.f;
     for (int sp = 0; sp < split && sp < kFaSplitMax; ++sp) L += static_cast<float>(ls[sp]) * static_cast<float>(e[sp]);
     bf16 *op = attn + (static_cast<size_t>(row) * hq + hh) * D;
+    if constexpr (kGate) {
+      if (vrot) {
+        const float *gp = y + static_cast<size_t>(row) * ldy + hh * 2 * D + D;
+#pragma unroll 1
+        for (int dp = 0; dp < kDc; dp += 2) {
+          esimd::simd<float, 32> x(0.f);
+          for (int sp = 0; sp < split && sp < kFaSplitMax; ++sp) {
+            const float *pb = tbuf + (static_cast<size_t>(tu * split + sp) * NI + i) * kPart;
+            x.template select<16, 1>(0) += esimd::block_load<float, 16>(pb + dp * 128 + r * 16) * static_cast<float>(e[sp]);
+            x.template select<16, 1>(16) += esimd::block_load<float, 16>(pb + (dp + 1) * 128 + r * 16) * static_cast<float>(e[sp]);
+          }
+          x = x / L;
+          vrot_fwht<32>(x);
+          const esimd::simd<float, 32> a = esimd::simd<bf16, 32>(x * kVRotNorm);
+          const esimd::simd<float, 32> gt = esimd::simd<bf16, 32>(esimd::block_load<float, 32>(gp + dp * 16));
+          const esimd::simd<float, 32> sg = esimd::simd<bf16, 32>(esimd::simd<float, 32>(1.f) / (esimd::simd<float, 32>(1.f) + esimd::exp(-gt)));
+          esimd::block_store<bf16, 32>(op + dp * 16, esimd::simd<bf16, 32>(a * sg));
+        }
+        return;
+      }
+    }
 #pragma unroll 1
     for (int dc = 0; dc < kDc; ++dc) {
       esimd::simd<float, 16> ov(0.f);

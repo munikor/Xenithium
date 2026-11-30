@@ -32,6 +32,11 @@ namespace {
 // The settings as this arch serves them: `auto` values resolved, options the arch has no use for switched off.
 serve::Options resolve(serve::Options o, std::string_view arch_id) {
   const bool llama = arch_id == "llama", flint = arch_id == "flint";
+  if (o.kv == "int8-v4h" && (llama || flint))
+    throw serve::OptionError("--kv int8-v4h: the rotated int8-v4 KV is built for the dense 27B's attention; arch " + std::string(arch_id) + " takes int8|bf16");
+  const bool v4h = o.kv == "int8-v4h";
+  if (v4h) o.kv = "int8-v4";  // int8-v4's layout and checks; model_options reads kv_vrot
+  o.kv_vrot = o.kv_vrot || v4h;
   if (o.kv == "int8-v4" && (llama || flint))  // the 4-bit V cache: qwen38's QSA kernels + the 27B's
     throw serve::OptionError("--kv int8-v4: K int8 + V int4 is built for qwen38's and the dense 27B's attention; arch " + std::string(arch_id) + " takes int8|bf16");
   if (o.kv_split != "heads")  // qwen38's QSA kernels on four cards
@@ -122,6 +127,7 @@ ModelOptions model_options(const serve::Options &o, bool flint) {
   mo.kv_pool_tokens = o.kv_pool_tokens;
   mo.kv_lend = o.kv_lend == "on", mo.kv_lend_keep = o.kv_lend_keep;  // the wide prefill matrices' oneDNN layouts
   mo.kv = o.kv == "bf16" ? kernels::QsaKv::bf16 : o.kv == "int8-v4" ? kernels::QsaKv::i8v4 : kernels::QsaKv::i8;
+  mo.kv_vrot = o.kv_vrot;  // --kv int8-v4h (resolve)
   if (o.prefill_chunk > 0) mo.prefill_chunk = o.prefill_chunk;
   mo.threads = o.threads;
   mo.mtp = o.drafter != 0;
