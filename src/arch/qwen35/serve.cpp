@@ -475,7 +475,7 @@ class Backend final : public serve::Backend {
                  std::to_string(m.drafter()->draft_vocab()) + ")";
     const char *what = arch_ == "llama" ? "llama (dense, qwen35 runtime)" : arch_ == "flint" ? "flint (MoE, qwen35 runtime, step graphs)" : "qwen35";
     std::fprintf(stderr, "server: %s model loaded in %.1f s (%s); %d slots x %lld tokens, KV %s, prefill chunk %d (attention %s, W4 %s), lm_head %s, W4 split %d items; %s\n",
-                 what, m.load_seconds(), tp_desc.c_str(), m.slots(), static_cast<long long>(m.capacity()), o_.kv.c_str(), m.prefill_chunk(), o_.prefill_attn.c_str(),
+                 what, m.load_seconds(), tp_desc.c_str(), m.slots(), static_cast<long long>(m.capacity()), o_.kv_vrot ? "int8-v4h" : o_.kv.c_str(), m.prefill_chunk(), o_.prefill_attn.c_str(),
                  o_.prefill_w4.c_str(), head_desc.c_str(), o_.w4_items, drafter.c_str());
     if (const LoraSet *lora = m.lora())
       std::fprintf(stderr, "server: LoRA adapter %s (base %s): rank %d, scale %g, %zu matrices, %.2f GiB per card; every request runs it\n", lora->name().c_str(),
