@@ -561,6 +561,7 @@ const char *brief_of(std::string_view key) {
        "Takes (bf16): - exactness: a very small numerics change.\n"
        "Gives (int8): + decode speed, most on wide steps (5-16 streams).\n"
        "Takes (int8): - exactness: a little further from fp32 than bf16.\n"
+       "Note: the block drafter's (DFlash 2 / DSpine) sums follow it: `fp32` keeps them fp32, `bf16` and `int8` send them as bf16.\n"
        "Tip: int8 is your choice. It is off by default."},
       {"XEN_ATTN_SELECT",
        "qwen35, opt-in: in very long conversations, attend only to the most relevant 64-token pages (the first, the last 16 and the best-scoring rest) instead of all of them.\n"

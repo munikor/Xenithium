@@ -312,7 +312,6 @@ DFlash::DFlash(Fabric &fab, const std::string &dir, const std::string &target_di
     q.memset(cd.h, 0, R * ipc_ * 2);
     q.memset(cd.rec, 0, k::kMaxSegs * k::kSegRec * 4);
     cd.wire.error = static_cast<uint32_t *>(dev(64));
-    { const char *e = std::getenv("XEN_DFLASH_WIRE_BF16"); cd.wire.bf16 = !(e && e[0] == '0'); }  // on by default (=0: the fp32 wire)
     q.memset(cd.wire.error, 0, 64);
     if (C > 1) {  // TP1: no wire (the sums are the card's own partials, the top-k its own list)
       const size_t tw_words = C == 4 ? k::kDfTopkWireWords4 : k::kDfTopkWireWords;  // two hops at four cards
@@ -1136,6 +1135,14 @@ void DFlash::flush(int slot, int m) {
     }
   }
   ++flushes_;
+}
+
+void DFlash::set_wire_bf16(bool on) {
+  if (on == wire_bf16_) return;
+  for (size_t c = 0; c < cards_.size(); ++c) fab_.compute(c).wait();  // no recorded pass in flight
+  graphs_.clear();
+  wire_bf16_ = on;
+  for (auto &cd : cards_) cd.wire.bf16 = on;
 }
 
 uint32_t DFlash::wire_error() {

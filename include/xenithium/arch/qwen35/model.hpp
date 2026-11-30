@@ -236,7 +236,8 @@ struct ModelOptions {
 // Run-time switches of the decode step (set_step_options).
 struct StepOptions {
   // The decode two-card sums on the bf16 wire (kernels::PairWire::bf16: bf16 partials summed; half the bytes). The
-  // drafter and the many-row prefill sums stay fp32.
+  // block drafter's pass sums go bf16 with it, or with wire_i8 (DFlash::set_wire_bf16); the many-row prefill sums have
+  // their own switch (ModelOptions::prefill_wire_bf16).
   bool wire_bf16 = true;
   // The int8 wire for those sums (kernels::PairWire::i8; rules over wire_bf16): 8-bit codes per 32-column group, 56 % of
   // the bf16 wire's bytes. A numerics change, opt-in (--wire int8). TP2, the dense 27B only.
@@ -534,6 +535,7 @@ class Model {
     if (o.w4_a8 && !a8_rows_) throw std::invalid_argument("qwen35 model: W4A8 decode runs the dense 27B's symmetric int4 matrices (not llama / flint)");
     apply_head(o);  // (throws before anything changes)
     sopt_ = o;
+    if (dflash_) dflash_->set_wire_bf16(o.wire_bf16 || o.wire_i8);  // the drafter's sums: fp32 only with the fp32 wire
     kernels::w4a8_rows_set(o.w4_a8);  // (process-wide: the registered matrices are this model's)
   }
   const Head &head() const { return *head_; }
