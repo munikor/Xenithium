@@ -75,7 +75,7 @@ struct ModelOptions {
   int64_t context = 8192;                  // tokens of KV per attention layer (rounded up to 64)
   kernels::QsaKv kv = kernels::QsaKv::i8;  // KV dtype
   // int8-v4h (with kv i8v4): V rotated per 32-dim block before its int4 codes (kernels::GqaShape::v_rot, vrot.hpp): a
-  // numerics change. XEN_KV_VROT=1 turns it on too.
+  // numerics change
   bool kv_vrot = false;
   int threads = 16;                        // loader threads
   bool profile = false;                    // keep card 0's per-module times of the last step

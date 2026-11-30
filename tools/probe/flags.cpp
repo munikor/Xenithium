@@ -26,7 +26,7 @@ double g_dflash_tree_temp = 0;  // --dflash-tree-temp T: DFlashOptions:tree_temp
 int g_dflash_wide = 0;  // --dflash-wide N: ModelOptions:dflash_wide
 int g_dflash_tree_wide = 15;  // --dflash-tree-wide N: ModelOptions:dflash_tree_wide
 double g_dflash_cut = -1;  // --dflash-cut X: DFlashOptions:conf_cut (0 = every draft; -1 = the default)
-bool g_kv_v4 = false;  // --kv-v4 0|1: qwen38 / qsa: --kv-bytes 1 runs int8 K + int4 V
+int g_kv_v4 = 0;  // --kv-v4 0|1|2: qwen38 / qsa: --kv-bytes 1 runs int8 K + int4 V (2: V rotated, model35)
 bool g_kv_tokens = false;  // --kv-split heads|tokens: qwen38 TP4 ModelOptions::kv_split
 int g_mtp_defer = -1;  // --mtp-defer N: ModelOptions:mtp_kv_defer (0 = every KV-only pass runs; -1 = the default)
 bool g_pf_checks = true;  // --pf-checks 0|1: model35 --rows pf timing + continuation check

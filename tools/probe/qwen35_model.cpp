@@ -318,6 +318,7 @@ int cmd_model35(const std::string &model, const std::string &ppl, const std::str
   if (g_step_rows == 32 || (!step_ab.empty() && max_shape_rows > 16)) mo.step_rows = 32;
   mo.context = context > 0 ? std::max(context, need) : std::max<int64_t>(8192, need);
   mo.kv = probe_kv(kv_bytes);  // --kv-v4 1: int8 K + int4 V
+  mo.kv_vrot = probe_kv_vrot(kv_bytes);  // --kv-v4 2: int8-v4h
   mo.attn_select = g_attn_select;  // --attn-select N the caches keep key bounds, steps past N pages select
   mo.prefill_select = g_pf_select;  // --pf-select N prefill calls past N pages select (--pf-ab key sel switches it per case)
   mo.threads = threads;
