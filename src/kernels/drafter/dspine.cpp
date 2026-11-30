@@ -313,7 +313,7 @@ void ds_select_ref(int seg_rows, const uint64_t *keys, const float *packed, cons
 // log-softmaxed and ranked by the same expressions as the serial walk's node expansion (the same work-group shape, so
 // the same reductions and bits). DsTreePickK: one item per segment walks the best-first frontier over that table.
 sycl::event ds_tree(sycl::queue &q, int segs, int seg_rows, const uint64_t *keys, const float *packed, const bf16 *tsv, const bf16 *tg, const bf16 *bias,
-                    const DsTail &tail, int sub_k, int sub_s0, int budget, float cut, int32_t *tree, float inv_temp) {
+                    const DsTail &tail, int sub_k, int sub_s0, int budget, float cut, int32_t *tree, float inv_temp, const DraftNoiseRec *noise) {
   constexpr int kParts = 16, kItems = kDfTopK * kParts, R = kDsRank, per = R / kParts, kN = kTreeRows;
   if (segs < 1 || segs > kMaxSegs || seg_rows < 2 || seg_rows > kN || segs * seg_rows > kMaxRows || !tail.out || !tail.rms || !tail.msg || tail.hidden < 1 ||
       budget < 1 || budget >= kN)
@@ -362,7 +362,16 @@ sycl::event ds_tree(sycl::queue &q, int segs, int seg_rows, const uint64_t *keys
       if (lid < kDfTopK) {
         float t = 0.f;
         for (int i = 0; i < kParts; ++i) t += part[lid * kParts + i];
-        score[lid] = (ratio * key_logit(keys[static_cast<size_t>(row) * kDfTopK + lid]) + t) * tscale;  // the tree's temperature
+        const uint64_t kl = keys[static_cast<size_t>(row) * kDfTopK + lid];
+        const float raw = ratio * key_logit(kl) + t;
+        float val = raw * tscale;  // the tree's temperature
+        if (noise && noise[s].inv_t > 0.0f) {  // DICE: a sampled segment scores logit / T + its verification draw (ds_select's score)
+          const DraftNoiseRec nz = noise[s];
+          const int32_t vl = key_index(kl);
+          const int32_t tok = sub_k > 0 && vl >= sub_k ? vl - sub_k + sub_s0 : vl;
+          val = raw * nz.inv_t + util::gumbel(nz.key, nz.pos + static_cast<uint64_t>(j - 1), tok);
+        }
+        score[lid] = val;
       }
       sycl::group_barrier(it.get_group());
       if (lid < kDfTopK) {
@@ -417,7 +426,8 @@ sycl::event ds_tree(sycl::queue &q, int segs, int seg_rows, const uint64_t *keys
 }
 
 void ds_tree_ref(int seg_rows, const uint64_t *keys, const float *packed, const uint16_t *tsv, const uint16_t *tg, const uint16_t *bias, const uint16_t *out, int hidden,
-                 float eps, const float *rms, const uint16_t *msg, int sub_k, int sub_s0, int budget, float cut, int32_t *tree, float inv_temp) {
+                 float eps, const float *rms, const uint16_t *msg, int sub_k, int sub_s0, int budget, float cut, int32_t *tree, float inv_temp,
+                 const DraftNoiseRec *noise) {
   constexpr int R = kDsRank, kN = kTreeRows;
   const int D = seg_rows - 1;
   auto tok_of = [&](int32_t v) { return sub_k > 0 && v >= sub_k ? v - sub_k + sub_s0 : v; };
@@ -442,7 +452,10 @@ void ds_tree_ref(int seg_rows, const uint64_t *keys, const float *packed, const 
         a += (static_cast<double>(sigmoid_host(hbf(qr[i]) + g + bf16_value(bias[i]))) * vv - bf16_value(msg[static_cast<size_t>(j) * R + i])) *
              bf16_value(tg[static_cast<size_t>(v) * R + i]);
       }
-      sc[b] = static_cast<float>(ratio * df_key_value(kr[b]) + a) * inv_temp;
+      const float raw = static_cast<float>(ratio * df_key_value(kr[b]) + a);
+      sc[b] = raw * inv_temp;
+      if (noise && noise->inv_t > 0.0f)  // DICE: the node's block row j scores as ds_select_ref does (output position pos + j - 1)
+        sc[b] = raw * noise->inv_t + util::gumbel(noise->key, noise->pos + static_cast<uint64_t>(j - 1), tok_of(v));
     }
     float mx = sc[0];
     for (int i = 1; i < kDfTopK; ++i) mx = std::fmax(mx, sc[i]);

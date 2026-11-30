@@ -71,12 +71,17 @@ void ds_select_ref(int seg_rows, const uint64_t *keys, const float *packed, cons
 // DDTree's best-first draft tree with DSpine's scores (df_tree's walk and output words,
 // kDfTreeInts per segment): a node at depth d < seg_rows - 1 has block row d + 1's 16 candidates, each scored as
 // ds_select scores it given the node's pick (the root: the anchor's packed row 0), as log-softmax over the 16, best
-// first; then up to `budget` times the frontier's best joins (cut > 0: not below log(cut)). Greedy only (no noise).
+// first; then up to `budget` times the frontier's best joins (cut > 0: not below log(cut)).
 // inv_temp: df_tree's (the scores x inv_temp before the log-softmax).
+// noise (DICE; null: off): segment s with noise[s].inv_t > 0 scores each candidate of block row j as ds_select does,
+// score x inv_t + gumbel(key, pos + j - 1, token), in place of the inv_temp score (the log-softmax and the walk are unchanged);
+// the other segments (inv_t == 0, greedy) and a null noise are the inv_temp tree bit for bit.
 sycl::event ds_tree(sycl::queue &q, int segs, int seg_rows, const uint64_t *keys, const float *packed, const ds_bf16 *tsv, const ds_bf16 *tg, const ds_bf16 *bias,
-                    const DsTail &tail, int sub_k, int sub_s0, int budget, float cut, int32_t *tree, float inv_temp = 1.0f);
+                    const DsTail &tail, int sub_k, int sub_s0, int budget, float cut, int32_t *tree, float inv_temp = 1.0f,
+                    const DraftNoiseRec *noise = nullptr);
 void ds_tree_ref(int seg_rows, const uint64_t *keys, const float *packed, const uint16_t *tsv, const uint16_t *tg, const uint16_t *bias, const uint16_t *out, int hidden,
-                 float eps, const float *rms, const uint16_t *msg, int sub_k, int sub_s0, int budget, float cut, int32_t *tree, float inv_temp = 1.0f);
+                 float eps, const float *rms, const uint16_t *msg, int sub_k, int sub_s0, int budget, float cut, int32_t *tree, float inv_temp = 1.0f,
+                 const DraftNoiseRec *noise = nullptr);  // this segment's record (null: none)
 // The table build's activations: dst[r][i] = bf16(bf16(src[r][i]) x w[i]) (w null: x scale); bf16 [rows][n].
 sycl::event ds_scale_rows(sycl::queue &q, int rows, int n, const ds_bf16 *src, const ds_bf16 *w, float scale, ds_bf16 *dst);
 

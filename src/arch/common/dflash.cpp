@@ -808,9 +808,14 @@ void DFlash::submit(int ns, int ctx_rows, int block_rows, int ctx_row0, int tree
     q.memcpy(cd.noise, host_ + kNoiseOff, static_cast<size_t>(ns) * sizeof(k::DraftNoiseRec));  // read at replay
     if (cfg_.kind == DFlashConfig::Kind::dspine) {
       const k::DsTail tail{cd.res, H, eps, cd.brms, cd.bmsg};
+      static const bool tree_noise = [] {  // read once: the graphs of a pass record this choice
+        const char *e = std::getenv("XEN_DS_TREE_NOISE");
+        return e && e[0] == '1';
+      }();
       if (tree > 0)  // DSpine's best-first tree
         k::ds_tree(q, ns, block_rows, cd.keys, cd.bpacked, cd.tsv, cd.tg, cd.bbias, tail, sub_k_, sub_s0_, tree, static_cast<float>(opt_.tree_cut), cd.drafts,
-                   static_cast<float>(1.0 / (opt_.tree_temp > 0 ? opt_.tree_temp : 1.5)));  // DSpine's auto 1.5
+                   static_cast<float>(1.0 / (opt_.tree_temp > 0 ? opt_.tree_temp : 1.5)),  // DSpine's auto 1.5
+                   tree_noise ? cd.noise : nullptr);
       else
         k::ds_select(q, ns, block_rows, cd.keys, cd.bpacked, cd.tsv, cd.tg, cd.bbias, tail, sub_k_, sub_s0_, cd.drafts, cd.noise);
     } else {
@@ -851,9 +856,9 @@ std::vector<std::vector<int32_t>> DFlash::pass(const std::vector<Seg> &segs, int
   for (size_t c = 0; c < C; ++c) fab_.compute(c).wait();  // the pinned words of the last pass are free
   const auto t0 = std::chrono::steady_clock::now();
   // A tree for one greedy sequence (DFlash 2's selector or DSpine's), or a tree per segment for steps of up to tree_seqs
-  // sequences. Sampled segments draft the same tree (their noise unused: the engine walks the tree with the sampler's
-  // draws). The tree holds at most the step's depth (block_rows - 1 drafts): a best-first tree of that budget, not the
-  // preorder prefix of a larger one (several sequences draft shallower blocks).
+  // sequences. Sampled segments draft the same tree (the engine walks it with the sampler's draws); with XEN_DS_TREE_NOISE=1
+  // (DSpine, DICE) their tree scores also carry those draws. The tree holds at most the step's depth (block_rows - 1 drafts):
+  // a best-first tree of that budget, not the preorder prefix of a larger one (several sequences draft shallower blocks).
   const int tree = drafts_trees_at(std::max(ns, step_seqs)) && block_rows >= 2
                        ? std::min({block_rows > k::kStepRows8 ? opt_.tree_wide : opt_.tree, k::kTreeRows - 1, block_rows - 1})
                        : 0;

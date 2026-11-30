@@ -1047,6 +1047,15 @@ const char *brief_of(std::string_view key) {
        "\n"
        "Lower: + VRAM headroom on tight cards. Takes: - a recording (~20-40 ms) whenever a dropped step shape comes back.\n"
        "Output: the same."},
+      {"XEN_DS_TREE_NOISE",
+       "DSpine draft trees (`XEN_DRAFTER_TREE`): a sampled request's tree ranks each candidate by its score and the target's own random draw at that position (the draw the sampler uses), instead of by its score alone, so the tree spends its nodes on the tokens that request is most likely to draw. Greedy requests are unchanged.\n"
+       "\n"
+       "`1`  the draws in the tree scores\n"
+       "`empty`  the scores alone (the default)\n"
+       "\n"
+       "Gives (1): + tokens accepted per step on sampled requests at few streams.\n"
+       "Takes (1): - nothing measured; long contexts gain little.\n"
+       "Output: the same distribution (the sampler's draw decides every token). A seeded text can differ from a run without it: another tree puts the tokens in other verify rows, which can flip a near-tie."},
       {"XEN_STEP_GRAPHS",
        "The dense 27B and llama (flint always does): records each decode step shape once as a GPU graph per card and replays it, instead of launching the step's ~2,000 kernels one by one. Needs XEN_GRAPHS on (the default).\n"
        "\n"
@@ -2040,6 +2049,11 @@ std::vector<Spec> schema() {
     auto &s = add("XEN_DRAFT_GRAPHS", "Drafter pass graphs kept", dg, Kind::Int);
     s.diag = true;
     s.lo = 4;
+    s.allow_empty = true;
+  }
+  {
+    auto &s = add("XEN_DS_TREE_NOISE", "Draws in the draft tree scores", dg, Kind::Bool);
+    s.diag = true;
     s.allow_empty = true;
   }
   {
