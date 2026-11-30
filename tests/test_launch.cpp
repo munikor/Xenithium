@@ -198,7 +198,7 @@ void test_catalog(const std::string &root) {
     const Spec *kvs = cat.find("XEN_KV"), *sl = cat.find("XEN_SLOTS"), *dm = cat.find("XEN_DRAFTER_MODEL"), *vis = cat.find("XEN_VISION"), *port = cat.find("XEN_PORT");
     expect(moves_memory("XEN_KV") && moves_memory("XEN_SLOTS") && moves_memory("XEN_DRAFTER_INT4") && !moves_memory("XEN_PORT") && !moves_memory("XEN_QUEUE_POLICY"),
            "moves_memory: the settings the memory plan reads");
-    expect(kvs && whatif_values(*kvs, "int8") == std::vector<std::string>({"int8", "bf16", "int8-v4"}), "whatif_values: a closed list's choices");
+    expect(kvs && whatif_values(*kvs, "int8") == std::vector<std::string>({"int8", "bf16", "int8-v4", "int8-v4h"}), "whatif_values: a closed list's choices");
     expect(sl && whatif_values(*sl, "12") == std::vector<std::string>({"1", "2", "4", "8", "12", "16", "32", "64"}), "whatif_values: a number's suggestions with the current value, ascending");
     expect(vis && whatif_values(*vis, "0") == std::vector<std::string>({"1", "0"}) && whatif_name(*vis, "1") == "on" && whatif_name(*vis, "0") == "off", "whatif_values: on / off");
     expect(dm && whatif_values(*dm, "/m/a", {"/m/a", "/m/b"}) == std::vector<std::string>({"", "/m/a", "/m/b"}) && whatif_name(*dm, "/m/a") == "a" && whatif_name(*dm, "") == "(none)",
@@ -363,14 +363,19 @@ void test_catalog(const std::string &root) {
       expect(as && ps && !unused_reason(*as, "qwen35", v4).empty() && unused_reason(*as, "qwen35", i8).empty() && unused_reason(*ps, "qwen35", v4).empty() &&
                  errs(v4, "XEN_ATTN_SELECT") == 0 && errs(v4, "XEN_PREFILL_SELECT") == 0,
              "page selection on int8-v4: the long-prompt one runs (512 pages); the decode one is unused (launched as 0), never an error");
+      Values v4h = v4;
+      v4h["XEN_KV"] = "int8-v4h";
+      expect(as && !unused_reason(*as, "qwen35", v4h).empty() && errs(v4h, "XEN_ATTN_SELECT") == 0, "page selection on int8-v4h: as on int8-v4");
       Values ok = dv;
       ok["XEN_KV"] = "int8-v4", ok["XEN_KV_POOL_TOKENS"] = "884416", ok["XEN_CONTEXT"] = "262144", ok["XEN_DRAFTER"] = "1", ok["XEN_DRAFTER_MODEL"] = "/m/dspine",
       ok["XEN_ATTN_SELECT"] = "0", ok["XEN_TRAINED_QSA_DELTA_DIR"] = "/m/bank", ok["XEN_TRAINED_QSA_TREE"] = "1", ok["XEN_TRAINED_QSA_TILED_SCORE"] = "1";
       Values autopool = ok, notile = ok, i8kv = ok, nodraft = ok, sel = ok;
+      Values okh = ok;
       autopool["XEN_KV_POOL_TOKENS"] = "auto", notile["XEN_TRAINED_QSA_TILED_SCORE"] = "0", i8kv["XEN_KV"] = "int8", nodraft["XEN_DRAFTER_MODEL"] = "";
+      okh["XEN_KV"] = "int8-v4h";
       sel["XEN_ATTN_SELECT"] = "512";
       int all = 0;
-      for (const Values *x : {&ok, &autopool, &notile, &sel})
+      for (const Values *x : {&ok, &autopool, &notile, &sel, &okh})
         for (const auto &i : validate(cat, *x, "qwen35", "")) all += i.error && i.msg != "directory not found" && i.key.find("QSA") != std::string::npos;
       expect(all == 0 && errs(i8kv, "XEN_TRAINED_QSA_DELTA_DIR") == 1 && errs(nodraft, "XEN_TRAINED_QSA_DELTA_DIR") == 1,
              "trained bank: refused without int8-v4 or a block drafter; an auto pool, unused page selection or an unused tree switch never block");
@@ -667,6 +672,9 @@ void test_validate(const std::string &root) {
   expect(chk("XEN_KV", "int8-v4", "qwen38").empty() && chk("XEN_KV", "int8-v4", "qwen35").empty() &&
              !chk("XEN_KV", "int8-v4", "flint").empty() && !chk("XEN_KV", "int8-v4", "llama").empty() && chk("XEN_KV", "int8", "qwen35").empty(),
          "KV int8-v4 (int8 K + int4 V, rounds 205 / 226): offered for qwen38 and the 27B, refused with a reason elsewhere");
+  expect(chk("XEN_KV", "int8-v4h", "qwen35").empty() && !chk("XEN_KV", "int8-v4h", "qwen38").empty() && !chk("XEN_KV", "int8-v4h", "flint").empty() &&
+             !chk("XEN_KV", "int8-v4h", "llama").empty(),
+         "KV int8-v4h (int8-v4 with V rotated): offered for the 27B only, refused with a reason elsewhere");
   expect(chk("XEN_WIRE", "int8", "qwen35").empty() && chk("XEN_WIRE", "bf16", "flint").empty() && !chk("XEN_WIRE", "int8", "flint").empty() &&
              !chk("XEN_WIRE", "int8", "llama").empty() && !chk("XEN_WIRE", "int4", "qwen35").empty(),
          "wire int8 (qwen38-27b round 89): offered for the dense 27B, refused with a reason for llama / flint");

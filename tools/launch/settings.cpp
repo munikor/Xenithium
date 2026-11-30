@@ -61,6 +61,9 @@ std::string strip_ticks(std::string_view s) {
   return t;
 }
 
+// The 4-bit V cache in either form (int8-v4h is int8-v4 with V rotated: the same pool, the same rules)
+bool kv_v4(std::string_view kv) { return kv == "int8-v4" || kv == "int8-v4h"; }
+
 bool parse_int(const std::string &v, int64_t &out) {
   if (v.empty()) return false;
   char *end = nullptr;
@@ -164,6 +167,7 @@ const char *brief_of(std::string_view key) {
        "`int8`  half the memory of bf16\n"
        "`bf16`  full precision\n"
        "`int8-v4`  keys int8, values int4: about a quarter less memory than int8 (qwen38 and the 27B)\n"
+       "`int8-v4h`  int8-v4 with each 32-dim block of a value rotated (Hadamard) before its int4 codes: the same memory, closer to bf16 (the 27B only)\n"
        "\n"
        "Gives (int8): + KV pool: twice the tokens of bf16.\n"
        "Takes (int8): - nothing noticeable: the quality change is within run-to-run noise.\n"
@@ -1364,8 +1368,8 @@ std::vector<Spec> schema() {
   }
   {
     auto &s = add("XEN_KV", "KV cache dtype", cap, Kind::Choice);
-    s.choices = {"int8", "bf16", "int8-v4"};  // int8-v4: qwen38 and the 27B
-    s.names = {{"int8", "int8"}, {"bf16", "bf16"}, {"int8-v4", "int8 K + int4 V (qwen38, 27B)"}};
+    s.choices = {"int8", "bf16", "int8-v4", "int8-v4h"};  // int8-v4: qwen38 and the 27B; int8-v4h: the 27B
+    s.names = {{"int8", "int8"}, {"bf16", "bf16"}, {"int8-v4", "int8 K + int4 V (qwen38, 27B)"}, {"int8-v4h", "int8-v4, V rotated (27B)"}};
   }
   {
     auto &s = add("XEN_KV_SPLIT", "KV split on four cards", cap, Kind::Choice);
@@ -2647,7 +2651,7 @@ std::string unused_reason(const Spec &s, std::string_view arch, const Values &va
   }
   if (arch == "qwen35") {
     if (const std::string why = trained_qsa_unused(s.key, v); !why.empty()) return why;
-    if ((s.key == "XEN_ATTN_SELECT" || s.key == "XEN_SELECT_HEADS") && v("XEN_KV") == "int8-v4")
+    if ((s.key == "XEN_ATTN_SELECT" || s.key == "XEN_SELECT_HEADS") && kv_v4(v("XEN_KV")))
       return "not used with the int8-v4 KV (launched as 0): the trained page selection selects there";
   }
   if ((s.key == "XEN_ADAPTIVE_DEPTH" || s.key == "XEN_LOOKUP") && arch != "qwen38" && v("XEN_DRAFTER") != "1") return "needs the drafter on";  // qwen35 too
@@ -2972,6 +2976,8 @@ std::string check_value(const Spec &s, const std::string &v, std::string_view ar
       }
       if (s.key == "XEN_KV" && v == "int8-v4" && !arch.empty() && arch != "qwen38" && arch != "qwen35")  // the dense 27B and qwen38
         return "int8-v4 is built for qwen38 and the dense 27B (int8 or bf16 here)";
+      if (s.key == "XEN_KV" && v == "int8-v4h" && !arch.empty() && arch != "qwen35")  // the dense 27B's attention only
+        return arch == "qwen38" ? "int8-v4h is built for the dense 27B (int8, bf16 or int8-v4 here)" : "int8-v4h is built for the dense 27B (int8 or bf16 here)";
       if (s.key == "XEN_MTP_DEPTH" && arch == "qwen38" && v > "3") return "1-3 for qwen38 (4-6 are the Qwen3.8-27B's)";
       if (s.key == "XEN_WIRE" && v == "int8" && !arch.empty() && arch != "qwen35")
         return "the int8 wire is built for the dense 27B (bf16 or fp32 here)";
@@ -3058,7 +3064,7 @@ std::vector<Issue> validate(const Catalog &cat, const Values &vals, std::string_
   // whose base switch is off), so it never blocks one.
   if (arch == "qwen35" && !get("XEN_TRAINED_QSA_DELTA_DIR").empty()) {
     int64_t cx = 0;
-    if (get("XEN_KV") != "int8-v4") out.push_back({"XEN_TRAINED_QSA_DELTA_DIR", "the trained page selection runs on the int8-v4 KV: set XEN_KV int8-v4", true});
+    if (!kv_v4(get("XEN_KV"))) out.push_back({"XEN_TRAINED_QSA_DELTA_DIR", "the trained page selection runs on the int8-v4 KV: set XEN_KV int8-v4 or int8-v4h", true});
     if (get("XEN_DRAFTER") != "1" || get("XEN_DRAFTER_MODEL").empty())
       out.push_back({"XEN_TRAINED_QSA_DELTA_DIR", "the trained page selection needs a block drafter (XEN_DRAFTER on + XEN_DRAFTER_MODEL)", true});
     if (parse_int(get("XEN_CONTEXT"), cx) && (cx <= 2048 || cx > 262144))
