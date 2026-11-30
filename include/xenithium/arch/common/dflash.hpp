@@ -89,7 +89,7 @@ struct DFlashTarget {
 struct DFlashOptions {
   // drafter matrices: 1 = int8 per row, 2 = bf16, 4 = int4 by round-to-nearest at load (q, o, gate | up and down as W4
   // g128 on the W4A16 decode GEMM, the rest int8 per row: fc and k | v also run the many-row context passes, the
-  // convolution projections and the selector are small). Drafts only: the verify stays exact.
+  // convolution projections, the selector and DSpine's bridge are small). Drafts only: the verify stays exact.
   int dense_bytes = 1;
   int threads = 16;
   int vocab = 0;        // the draft vocabulary (MtpOptions::vocab): 0 = the target's lm_head
@@ -228,6 +228,12 @@ class DFlash {
   }
   size_t card_bytes(int c) const;  // weights + rings + scratch on card c
   uint32_t wire_error();
+  // The pass's two-card sums on the bf16 wire (kernels::PairWire::bf16: bf16 partials summed in fp32, half the bytes);
+  // false = fp32 partials, the default. Drafts only: the verify stays exact. An arch whose decode sums take the bf16
+  // wire turns it on with them (qwen35 / flint: StepOptions); qwen38's stay fp32. A change drops the recorded pass
+  // graphs (they hold the old wire). Other sums keep their wires: prefill_ctx's the lent one (the target's prefill
+  // wire), the deferred context's flush fp32.
+  void set_wire_bf16(bool on);
   int draft_vocab() const { return head_w_.empty() ? 0 : sub_k_ + 128; }
   int draft_vocab_s0() const { return sub_s0_; }  // the specials' first token id (index sub_k -> this)
   // checks (probe): card 0's last pass outputs (waits)
@@ -312,6 +318,7 @@ class DFlash {
   bf16 *codebook_ = nullptr;  // DSpine: the bridge's codebook bf16 [vocab][code], pinned host (anchor rows)
   void load_dspine(const std::string &dir, const std::string &target_dir);
   int rows_ = kRows;  // DFlashOptions::rows
+  bool wire_bf16_ = false;  // set_wire_bf16
   int32_t *host_ = nullptr;  // pinned: block ids [kRows], records [kMaxSegs][kSegRec], anchors [kMaxSegs], drafts [kMaxSegs][kRows]
   std::vector<LmMat> head_w_;  // the draft vocabulary's lm_head rows per card (empty: the target's lm_head)
   int head_n_ = 0, sub_k_ = 0, sub_s0_ = 0;

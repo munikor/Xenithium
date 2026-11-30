@@ -650,6 +650,8 @@ int main() {
     test_dspine(dev, 1, 16, 96);  // DSpine's whole 16-row block, trees of up to 15 nodes
     test_topk_one(dev, 8, 124160);
     test_topk_one(dev, 3, 49216);
+    test_topk_one(dev, 8, 150144);  // one card, a whole 150K head (flint's drafter at TP1: no draft vocabulary)
+    test_topk_one(dev, 2, 248320);  // one card, a whole 248K head (the Qwen3.8 vocabulary at TP1)
     test_select(dev, 1, 8, 0);
     test_select(dev, 2, 4, 0);
     test_select(dev, 4, 2, 3840);

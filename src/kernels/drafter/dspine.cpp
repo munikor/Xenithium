@@ -7,6 +7,7 @@
 #include <limits>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -69,25 +70,41 @@ DsTreeTab ds_tree_tab(sycl::queue &q) {
 
 // ---- the bridge -----------------------------------------------------------------------------------
 sycl::event ds_bridge_in(sycl::queue &q, int rows, int hidden, bf16 *res, const bf16 *add, float eps, float *rms, bf16 *xr) {
+  // One work-group of kBridgeItems per row, each item's kBridgeValues values held in registers between the sum of
+  // squares and the scaled store: the row is read once, not again for the store.
+  constexpr int kBridgeItems = 1024, kBridgeValues = 8;
   if (rows < 1 || hidden < 1) throw std::invalid_argument("ds_bridge_in: shape");
+  if (hidden > kBridgeItems * kBridgeValues)
+    throw std::invalid_argument("ds_bridge_in: hidden " + std::to_string(hidden) + ", at most " + std::to_string(kBridgeItems * kBridgeValues));
   const int H = hidden;
-  return q.parallel_for<DsBridgeInK>(sycl::nd_range<1>(static_cast<size_t>(rows) * kRowItems, kRowItems), [=](sycl::nd_item<1> it) {
+  return q.parallel_for<DsBridgeInK>(sycl::nd_range<1>(static_cast<size_t>(rows) * kBridgeItems, kBridgeItems), [=](sycl::nd_item<1> it) {
     const int r = static_cast<int>(it.get_group(0)), lid = static_cast<int>(it.get_local_id(0));
     bf16 *x = res + static_cast<size_t>(r) * H;
+    float v[kBridgeValues];
     float acc = 0.f;
-    for (int h = lid; h < H; h += kRowItems) {
-      float v = static_cast<float>(x[h]);
-      if (add) {
-        v = bfr(v + static_cast<float>(add[static_cast<size_t>(r) * H + h]));
-        x[h] = bf16(v);
+#pragma unroll
+    for (int j = 0; j < kBridgeValues; ++j) {
+      const int h = lid + j * kBridgeItems;
+      v[j] = 0.f;
+      if (h < H) {
+        float t = static_cast<float>(x[h]);
+        if (add) {
+          t = bfr(t + static_cast<float>(add[static_cast<size_t>(r) * H + h]));
+          x[h] = bf16(t);
+        }
+        v[j] = t;
+        acc += t * t;
       }
-      acc += v * v;
     }
     acc = sycl::reduce_over_group(it.get_group(), acc, sycl::plus<float>());
     const float s = sycl::sqrt(sycl::fmax(acc / static_cast<float>(H), FLT_MIN));
     if (lid == 0) rms[r] = s;
     const float den = s + eps;
-    for (int h = lid; h < H; h += kRowItems) xr[static_cast<size_t>(r) * H + h] = bf16(static_cast<float>(x[h]) / den);
+#pragma unroll
+    for (int j = 0; j < kBridgeValues; ++j) {
+      const int h = lid + j * kBridgeItems;
+      if (h < H) xr[static_cast<size_t>(r) * H + h] = bf16(v[j] / den);
+    }
   });
 }
 
