@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "xenithium/rt/l0.hpp"
@@ -45,11 +46,13 @@ class Fabric {
   void *alloc(size_t r, size_t bytes) { return ctx_.alloc(bytes, l0::MemKind::Device, devs_.at(r)); }
   void *alloc_host(size_t bytes, l0::MemKind kind = l0::MemKind::Host) { return ctx_.alloc(bytes, kind, nullptr); }
   // Device memory on rank r that kernels on the other ranks may also store to / load
-  // from: made resident on every rank. Without it a peer kernel access faults and the
-  // device is lost. Mailboxes only: peer residency may mirror the buffer
+  // from: made resident on every rank, then exported (an IPC handle, kept until release). Without the residency a
+  // peer kernel access faults and the device is lost; without the export some of a peer's stores land wrong (whole
+  // 64-byte pieces read back as zeros or stale words, no timeout: a two-card exchange of 20,000 rounds x 64 slots
+  // got 68-4,000 wrong slots per run, 0 once exported). Mailboxes only: peer residency may mirror the buffer
   // into host RAM (compute-runtime #968), so keep these small.
   void *alloc_mailbox(size_t r, size_t bytes);
-  void release(void *ptr) { ctx_.free(ptr); }
+  void release(void *ptr);
 
   // Driver's answer, not a promise: a peer copy across VMM blocks can still hang
   // (compute-runtime #995), which is exactly what the probe is for.
@@ -66,6 +69,7 @@ class Fabric {
   l0::Context ctx_;
   std::vector<sycl::queue> compute_;
   std::vector<l0::Queue> copy_;
+  std::unordered_map<void *, ze_ipc_mem_handle_t> exported_;  // alloc_mailbox's exports, put back on release
 };
 
 }  // namespace xenithium

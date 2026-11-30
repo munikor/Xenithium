@@ -67,7 +67,23 @@ void *Fabric::alloc_mailbox(size_t r, size_t bytes) {
       throw std::runtime_error("fabric: zeContextMakeMemoryResident failed for a mailbox");
     }
   }
+  if (devs_.size() > 1) {  // the export (header): after the residency, as measured
+    ze_ipc_mem_handle_t h{};
+    if (zeMemGetIpcHandle(ctx_.handle(), p, &h) != ZE_RESULT_SUCCESS) {
+      release(p);
+      throw std::runtime_error("fabric: zeMemGetIpcHandle failed for a mailbox");
+    }
+    exported_.emplace(p, h);
+  }
   return p;
+}
+
+void Fabric::release(void *ptr) {
+  if (auto it = exported_.find(ptr); it != exported_.end()) {
+    (void)zeMemPutIpcHandle(ctx_.handle(), it->second);
+    exported_.erase(it);
+  }
+  ctx_.free(ptr);
 }
 
 bool Fabric::can_access(size_t from, size_t to) const {
