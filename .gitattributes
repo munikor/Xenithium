@@ -1,0 +1,7 @@
+* text=auto
+*.sh        text eol=lf
+Dockerfile  text eol=lf
+*.yaml      text eol=lf
+*.cmake     text eol=lf
+CMakeLists.txt text eol=lf
+docker/keys/** -text
