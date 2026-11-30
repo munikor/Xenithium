@@ -474,51 +474,41 @@ void DFlash::load_dspine(const std::string &dir, const std::string &target_dir) 
     for (uint16_t v : o)
       if (v & 0x7fff) throw std::runtime_error("dflash (DSpine): a nonzero terminal projection (selected_prefix_bridge.out.weight) is not implemented");
   }
-  // bf16 [n][k] row-major -> packed tiles on every card
-  static const bool bridge_i8 = [] { const char *e = std::getenv("XEN_DS_BRIDGE_I8"); return !(e && e[0] == '0'); }();
+  // bf16 [n][k] row-major -> packed tiles on every card: int8 per row (absmax / 127) like the drafter's other int8
+  // matrices, or bf16 when its matrices are (DFlashOptions::dense_bytes 2)
+  const bool bridge_i8 = opt_.dense_bytes != 2;
   auto upload = [&](const std::vector<uint16_t> &w, int n, int kk) {
-    std::vector<k::DenseWeights> out;
+    const size_t elems = k::dense_packed_elems(n, kk);
+    std::vector<int8_t> codes, pk_i8;
+    std::vector<uint16_t> pk_bf16;
+    std::vector<float> scale;
     if (bridge_i8) {
-      std::vector<int8_t> codes(static_cast<size_t>(n) * kk);
-      std::vector<float> sc(static_cast<size_t>(n));
-      for (int r = 0; r < n; ++r) {
-        float mx = 0.f;
-        for (int j = 0; j < kk; ++j) mx = std::max(mx, std::fabs(k::bf16_value(w[static_cast<size_t>(r) * kk + j])));
-        const float s = mx > 0.f ? mx / 127.f : 1.f;
-        sc[static_cast<size_t>(r)] = s;
-        for (int j = 0; j < kk; ++j)
-          codes[static_cast<size_t>(r) * kk + j] = static_cast<int8_t>(std::clamp(std::nearbyint(k::bf16_value(w[static_cast<size_t>(r) * kk + j]) / s), -127.f, 127.f));
-      }
-      std::vector<int8_t> pk(k::dense_packed_elems(n, kk));
-      k::pack_dense_i8(codes.data(), n, kk, pk.data());
-      for (size_t c = 0; c < C; ++c) {
-        void *d = fab_.alloc(c, pk.size());
-        float *sd = static_cast<float *>(fab_.alloc(c, sc.size() * 4));
-        cards_[c].mem.push_back(d);
-        cards_[c].mem.push_back(sd);
-        bytes_[c] += pk.size() + sc.size() * 4;
-        fab_.compute(c).memcpy(d, pk.data(), pk.size()).wait();
-        fab_.compute(c).memcpy(sd, sc.data(), sc.size() * 4).wait();
-        k::DenseWeights dw;
-        dw.w = d;
-        dw.scale = sd;
-        dw.kind = k::DenseKind::i8;
-        dw.n = n;
-        dw.k = kk;
-        out.push_back(dw);
-      }
-      return out;
+      codes.resize(static_cast<size_t>(n) * kk);
+      scale.resize(static_cast<size_t>(n));
+      k::quantize_i8_rows(w.data(), n, kk, codes.data(), scale.data());
+      pk_i8.resize(elems);
+      k::pack_dense_i8(codes.data(), n, kk, pk_i8.data());
+    } else {
+      pk_bf16.resize(elems);
+      k::pack_dense_bf16(w.data(), n, kk, pk_bf16.data());
     }
-    std::vector<uint16_t> pk(k::dense_packed_elems(n, kk));
-    k::pack_dense_bf16(w.data(), n, kk, pk.data());
+    const void *tiles = bridge_i8 ? static_cast<const void *>(pk_i8.data()) : static_cast<const void *>(pk_bf16.data());
+    const size_t tile_bytes = elems * (bridge_i8 ? 1 : 2), scale_bytes = scale.size() * 4;
+    std::vector<k::DenseWeights> out;
     for (size_t c = 0; c < C; ++c) {
-      void *d = fab_.alloc(c, pk.size() * 2);
-      cards_[c].mem.push_back(d);
-      bytes_[c] += pk.size() * 2;
-      fab_.compute(c).memcpy(d, pk.data(), pk.size() * 2).wait();
       k::DenseWeights dw;
-      dw.w = d;
-      dw.kind = k::DenseKind::bf16;
+      void *tile_mem = fab_.alloc(c, tile_bytes);
+      cards_[c].mem.push_back(tile_mem);
+      fab_.compute(c).memcpy(tile_mem, tiles, tile_bytes).wait();
+      dw.w = tile_mem;
+      if (bridge_i8) {
+        auto *scale_mem = static_cast<float *>(fab_.alloc(c, scale_bytes));
+        cards_[c].mem.push_back(scale_mem);
+        fab_.compute(c).memcpy(scale_mem, scale.data(), scale_bytes).wait();
+        dw.scale = scale_mem;
+      }
+      bytes_[c] += tile_bytes + scale_bytes;
+      dw.kind = bridge_i8 ? k::DenseKind::i8 : k::DenseKind::bf16;
       dw.n = n;
       dw.k = kk;
       out.push_back(dw);

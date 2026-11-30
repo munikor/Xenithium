@@ -89,7 +89,7 @@ struct DFlashTarget {
 struct DFlashOptions {
   // drafter matrices: 1 = int8 per row, 2 = bf16, 4 = int4 by round-to-nearest at load (q, o, gate | up and down as W4
   // g128 on the W4A16 decode GEMM, the rest int8 per row: fc and k | v also run the many-row context passes, the
-  // convolution projections and the selector are small). Drafts only: the verify stays exact.
+  // convolution projections, the selector and DSpine's bridge are small). Drafts only: the verify stays exact.
   int dense_bytes = 1;
   int threads = 16;
   int vocab = 0;        // the draft vocabulary (MtpOptions::vocab): 0 = the target's lm_head
