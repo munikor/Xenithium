@@ -486,12 +486,7 @@ sycl::event attn_fa(sycl::queue &q, const GqaShape &s, int m, const GqaCache &c,
                 esimd::simd<float, 32> x;
                 x.template select<16, 1>(0) = oa.template select<16, 1>(dp * 128 + r * 16);
                 x.template select<16, 1>(16) = oa.template select<16, 1>((dp + 1) * 128 + r * 16);
-                x = x / L;
-                vrot_fwht<32>(x);
-                const esimd::simd<float, 32> a = esimd::simd<bf16, 32>(x * kVRotNorm);
-                const esimd::simd<float, 32> gt = esimd::simd<bf16, 32>(esimd::block_load<float, 32>(gp + dp * 16));
-                const esimd::simd<float, 32> sg = esimd::simd<bf16, 32>(esimd::simd<float, 32>(1.f) / (esimd::simd<float, 32>(1.f) + esimd::exp(-gt)));
-                esimd::block_store<bf16, 32>(op + dp * 16, esimd::simd<bf16, 32>(a * sg));
+                vrot_finish_gated(x, L, gp + dp * 16, op + dp * 16);
               }
               continue;
             }
@@ -559,12 +554,7 @@ sycl::event attn_fa_merge(sycl::queue &q, const GqaShape &s, int m, const int32_
             x.template select<16, 1>(0) += esimd::block_load<float, 16>(pb + dp * 128 + r * 16) * static_cast<float>(e[sp]);
             x.template select<16, 1>(16) += esimd::block_load<float, 16>(pb + (dp + 1) * 128 + r * 16) * static_cast<float>(e[sp]);
           }
-          x = x / L;
-          vrot_fwht<32>(x);
-          const esimd::simd<float, 32> a = esimd::simd<bf16, 32>(x * kVRotNorm);
-          const esimd::simd<float, 32> gt = esimd::simd<bf16, 32>(esimd::block_load<float, 32>(gp + dp * 16));
-          const esimd::simd<float, 32> sg = esimd::simd<bf16, 32>(esimd::simd<float, 32>(1.f) / (esimd::simd<float, 32>(1.f) + esimd::exp(-gt)));
-          esimd::block_store<bf16, 32>(op + dp * 16, esimd::simd<bf16, 32>(a * sg));
+          vrot_finish_gated(x, L, gp + dp * 16, op + dp * 16);
         }
         return;
       }

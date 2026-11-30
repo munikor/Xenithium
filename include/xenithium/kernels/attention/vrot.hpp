@@ -47,4 +47,20 @@ inline void vrot_ref(float *x, int n) {
   }
 }
 
+// The gated finish of one 32-dim block of a rotated output row: o / l back in the original basis, rounded to bf16,
+// times the bf16 sigmoid of the gate (gp: the block's fp32 gate values), stored as bf16 at op. The fa body's finish
+// and its tail merge both end here; a new attention body over int8-v4h ends here too.
+inline void vrot_finish_gated(sycl::ext::intel::esimd::simd<float, kVRotBlock> x, float l, const float *gp,
+                              sycl::ext::oneapi::bfloat16 *op) SYCL_ESIMD_FUNCTION {
+  namespace esimd = sycl::ext::intel::esimd;
+  using bf16 = sycl::ext::oneapi::bfloat16;
+  constexpr int N = kVRotBlock;
+  x = x / l;
+  vrot_fwht<N>(x);
+  const esimd::simd<float, N> a = esimd::simd<bf16, N>(x * kVRotNorm);
+  const esimd::simd<float, N> gt = esimd::simd<bf16, N>(esimd::block_load<float, N>(gp));
+  const esimd::simd<float, N> sg = esimd::simd<bf16, N>(esimd::simd<float, N>(1.f) / (esimd::simd<float, N>(1.f) + esimd::exp(-gt)));
+  esimd::block_store<bf16, N>(op, esimd::simd<bf16, N>(a * sg));
+}
+
 }  // namespace xenithium::kernels
