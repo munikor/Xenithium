@@ -282,9 +282,6 @@ DFlash::DFlash(Fabric &fab, const std::string &dir, const std::string &target_di
     cd.yq = static_cast<float *>(dev(R * hq_ * D * 4));
     cd.ykv_b = static_cast<float *>(dev(R * kvn * 4));
     cd.ykv_c = static_cast<float *>(dev(R * kvn * 4));
-    cd.tnx = static_cast<bf16 *>(dev(2 * R * H * 2));  // kv fuse: context rows then block rows
-    q.memset(cd.tnx, 0, 2 * R * H * 2);
-    cd.ykv_cb = static_cast<float *>(dev(2 * R * kvn * 4));
     cd.qb = static_cast<bf16 *>(dev(R * hq_ * D * 2));
     cd.kb = static_cast<bf16 *>(dev(R * hkv_ * D * 2));
     cd.vb = static_cast<bf16 *>(dev(R * hkv_ * D * 2));
@@ -706,8 +703,6 @@ void DFlash::submit(int ns, int ctx_rows, int block_rows, int ctx_row0, int tree
   int32_t *ids = host_ + kIdsOff, *rec = host_ + kRecOff, *anc = host_ + kAnchorOff;
   // every pair_reduce on the wire alternates its parity: draw one only for a sum that runs
   const int pc = rc > 0 ? wire_parity() : 0;  // the fc sum (context rows)
-  static const bool kv_fuse_env = [] { const char *e = std::getenv("XEN_DS_KV_FUSE"); return !(e && e[0] == '0'); }();
-  const bool kvf = kv_fuse_env && cfg_.kind == DFlashConfig::Kind::dspine && rc > 0 && rb > 0 && rc + rb <= 2 * rows_;
   auto t_mark = std::chrono::steady_clock::now();
   auto mark = [&](int stage) {  // profile only: every stage waited on both cards
     if (!opt_.profile) return;
@@ -730,7 +725,7 @@ void DFlash::submit(int ns, int ctx_rows, int block_rows, int ctx_row0, int tree
     if (rc > 0) {
       k::dense_gemm(q, rc, cd.feat_step + static_cast<size_t>(ctx_row0) * fcols_, cd.fc, cd.part);
       reduce(cd, q, rc, pc, &Card::t);
-      k::rms_norm_plain(q, rc, H, cd.t, nullptr, cd.hnorm, eps, kvf ? cd.tnx : cd.tn);
+      k::rms_norm_plain(q, rc, H, cd.t, nullptr, cd.hnorm, eps, cd.tn);
     }
     if (rb > 0) {
       if (tgt_.gather) tgt_.gather(q, static_cast<int>(c), ids, rb, cd.res);  // the target's own gather (arch flint)
@@ -757,7 +752,7 @@ void DFlash::submit(int ns, int ctx_rows, int block_rows, int ctx_row0, int tree
       mark(stage);
     };
     const int pn = cards_[0].layers[static_cast<size_t>(l)].aproj.n;
-    if (rc > 0 && !kvf)  // the verified rows' context K / V (kv fuse: with the block's, stage 3)
+    if (rc > 0)  // the verified rows' context K / V
       each(1, [&](Card &cd, const Layer &ly, sycl::queue &q) {
         k::dense_gemm(q, rc, cd.tn, ly.kv, cd.ykv_c);
         k::df_prep(q, rc, ctx_rows, cd.rec, hq_, hkv_, nullptr, cd.ykv_c, ly.qn, ly.kn, eps, k::DfRope{cd.cos, cd.sin, rope.positions}, nullptr, nullptr, nullptr, ly.ring);
@@ -765,19 +760,13 @@ void DFlash::submit(int ns, int ctx_rows, int block_rows, int ctx_row0, int tree
     if (rb == 0) continue;
     if (cfg_.kind == DFlashConfig::Kind::dspine) {  // DSpine's layer (no convolution, a causal block) + its bridge
       const float beps = static_cast<float>(cfg_.bridge_eps);
-      each(2, [&](Card &cd, const Layer &ly, sycl::queue &q) { k::rms_norm_plain(q, rb, H, cd.res, nullptr, ly.in_ln, eps, kvf ? cd.tnx + static_cast<size_t>(rc) * H : cd.xn); });
+      each(2, [&](Card &cd, const Layer &ly, sycl::queue &q) { k::rms_norm_plain(q, rb, H, cd.res, nullptr, ly.in_ln, eps, cd.xn); });
       each(3, [&](Card &cd, const Layer &ly, sycl::queue &q) {
-        const bf16 *xnp = kvf ? cd.tnx + static_cast<size_t>(rc) * H : cd.xn;
-        lm_gemm(q, rb, xnp, ly.q, cd.yq);
-        if (kvf) {
-          k::dense_gemm(q, rc + rb, cd.tnx, ly.kv, cd.ykv_cb);
-          k::df_prep(q, rc, ctx_rows, cd.rec, hq_, hkv_, nullptr, cd.ykv_cb, ly.qn, ly.kn, eps, k::DfRope{cd.cos, cd.sin, rope.positions}, nullptr, nullptr, nullptr, ly.ring);
-        } else {
-          k::dense_gemm(q, rb, cd.xn, ly.kv, cd.ykv_b);
-        }
+        lm_gemm(q, rb, cd.xn, ly.q, cd.yq);
+        k::dense_gemm(q, rb, cd.xn, ly.kv, cd.ykv_b);
       });
       each(4, [&](Card &cd, const Layer &ly, sycl::queue &q) {
-        k::df_prep(q, rb, block_rows, cd.rec, hq_, hkv_, cd.yq, kvf ? cd.ykv_cb + static_cast<size_t>(rc) * (2 * hkv_ * cfg_.head_dim) : cd.ykv_b, ly.qn, ly.kn, eps, k::DfRope{cd.cos, cd.sin, rope.positions}, cd.qb, cd.kb, cd.vb, ly.ring);
+        k::df_prep(q, rb, block_rows, cd.rec, hq_, hkv_, cd.yq, cd.ykv_b, ly.qn, ly.kn, eps, k::DfRope{cd.cos, cd.sin, rope.positions}, cd.qb, cd.kb, cd.vb, ly.ring);
         k::df_attn(q, rb, block_rows, cd.rec, hq_, hkv_, cd.qb, cd.kb, cd.vb, ly.ring, cfg_.window, cd.apart, cd.attn, true);
       });
       each(5, [&](Card &cd, const Layer &ly, sycl::queue &q) {
