@@ -108,6 +108,7 @@ ModelOptions model_options(const serve::Options &o, const model::ModelConfig &cf
     // draft trees (XEN_DRAFTER_TREE / _SEQS); chains beside the MTP layer (its pass 1 writes KV over the verify's rows)
     mo.dflash_tree = mo.mtp_dir.empty() ? o.drafter_tree : 0;
     mo.dflash_tree_seqs = o.drafter_tree_seqs;
+    mo.dflash_tree_noise = o.drafter_tree_noise != 0;
   }
   // a KV pool shared by the slots; auto = at least min(slots, 4) contexts, each counted at most at the trained
   // positions, and at least one whole context (past the trained positions the max context runs on YaRN)

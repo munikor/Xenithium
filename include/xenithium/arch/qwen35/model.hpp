@@ -163,6 +163,7 @@ struct ModelOptions {
   int dflash_tree = 0;  // DFlashOptions:tree (best-first tree nodes per pass; 0 = the chain)
   double dflash_tree_cut = 0;  // DFlashOptions:tree_cut
   int dflash_tree_seqs = 1;  // DFlashOptions:tree_seqs
+  bool dflash_tree_noise = false;  // DFlashOptions:tree_noise
   double dflash_tree_temp = 0;  // DFlashOptions:tree_temp (0 = by drafter)
   // A PEFT LoRA adapter from this directory (arch/qwen35/lora.hpp): loaded after the base weights, its deltas added at
   // the attention layers' q / k / v / o and every dense MLP's gate / up / down, on every request for the load's life.

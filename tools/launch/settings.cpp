@@ -355,6 +355,16 @@ const char *brief_of(std::string_view key) {
        "Gives: + decode speed at 2 streams on code and chat.\n"
        "Takes: - nothing at higher stream counts: they keep chains.\n"
        "Output: the same."},
+      {"XEN_DRAFTER_TREE_NOISE",
+       "DSpine draft trees (`XEN_DRAFTER_TREE`), sampled requests: rank each candidate of the tree with the request's own random draw at that position (its score / temperature + the sampler's noise, as the drafted lines do) instead of the tree temperature. Greedy requests are unchanged.\n"
+       "\n"
+       "`0`  the tree temperature's scores (the default)\n"
+       "`1`  the draws in the tree scores\n"
+       "\n"
+       "Gives (1): + tokens per step at temperature 1.0 (the checkpoint's default): +3 % at 1-2 streams, +5 % on maths and code.\n"
+       "Takes (1): - tokens per step at lower temperatures: -1.5 % at 0.7, -5 % on chat.\n"
+       "Output: the same distribution (the sampler's draw decides every token). A seeded reply can differ from a run without it: other verify rows can flip a near-tie.\n"
+       "Note: DSpine drafters only; a DFlash 2 drafter refuses it."},
       {"XEN_STEP_ROWS",
        "The most rows one decode step runs over all streams. A row is one token being checked.\n"
        "\n"
@@ -1047,15 +1057,6 @@ const char *brief_of(std::string_view key) {
        "\n"
        "Lower: + VRAM headroom on tight cards. Takes: - a recording (~20-40 ms) whenever a dropped step shape comes back.\n"
        "Output: the same."},
-      {"XEN_DS_TREE_NOISE",
-       "DSpine draft trees (`XEN_DRAFTER_TREE`): a sampled request's tree ranks each candidate by its score and the target's own random draw at that position (the draw the sampler uses), instead of by its score alone, so the tree spends its nodes on the tokens that request is most likely to draw. Greedy requests are unchanged.\n"
-       "\n"
-       "`1`  the draws in the tree scores\n"
-       "`empty`  the scores alone (the default)\n"
-       "\n"
-       "Gives (1): + tokens accepted per step on sampled requests at few streams.\n"
-       "Takes (1): - nothing measured; long contexts gain little.\n"
-       "Output: the same distribution (the sampler's draw decides every token). A seeded text can differ from a run without it: another tree puts the tokens in other verify rows, which can flip a near-tie."},
       {"XEN_STEP_GRAPHS",
        "The dense 27B and llama (flint always does): records each decode step shape once as a GPU graph per card and replays it, instead of launching the step's ~2,000 kernels one by one. Needs XEN_GRAPHS on (the default).\n"
        "\n"
@@ -1514,6 +1515,10 @@ std::vector<Spec> schema() {
     s.hi = 8;
     s.choices = {"1", "2", "4"};
     s.unit = "streams";
+  }
+  {
+    auto &s = add("XEN_DRAFTER_TREE_NOISE", "Draws in the draft tree", spec, Kind::Bool);
+    s.scope = Scope::Qwen35;
   }
   {
     auto &s = add("XEN_STEP_ROWS", "Step rows (all sequences)", spec, Kind::Choice);
@@ -2052,11 +2057,6 @@ std::vector<Spec> schema() {
     s.allow_empty = true;
   }
   {
-    auto &s = add("XEN_DS_TREE_NOISE", "Draws in the draft tree scores", dg, Kind::Bool);
-    s.diag = true;
-    s.allow_empty = true;
-  }
-  {
     auto &s = add("XEN_STEP_GRAPHS_MAX", "Decode step graphs kept", dg, Kind::Int);
     s.diag = true;
     s.scope = Scope::Qwen35;
@@ -2527,7 +2527,7 @@ std::string scope_name(Scope s) {
 // int4 switches (its zero-point matrices always run the dequantised W4A16 prefill GEMM), the two-stage head's tiles and the
 // page-selected attention (head_dim 256 only). XEN_PREFILL_ATTN applies (auto = exact for llama: tools/server).
 bool llama_skips(std::string_view key) {
-  static const char *const skip[] = {"XEN_DRAFTER", "XEN_DRAFTER_MODEL", "XEN_DRAFTER_DEFER", "XEN_DRAFTER_CUT", "XEN_DRAFTER_TREE", "XEN_DRAFTER_TREE_SEQS", "XEN_DRAFTER_WIDE",
+  static const char *const skip[] = {"XEN_DRAFTER", "XEN_DRAFTER_MODEL", "XEN_DRAFTER_DEFER", "XEN_DRAFTER_CUT", "XEN_DRAFTER_TREE", "XEN_DRAFTER_TREE_SEQS", "XEN_DRAFTER_TREE_NOISE", "XEN_DRAFTER_WIDE",
                                      "XEN_DRAFTER_TREE_WIDE", "XEN_SEG_ROWS", "XEN_DRAFT_DEPTHS", "XEN_DRAFTER_MTP_FROM", "XEN_DRAFTER_INT4",
                                      "XEN_DRAFT_HEAD", "XEN_DRAFT_VOCAB", "XEN_ADAPTIVE_DEPTH", "XEN_LOOKUP", "XEN_PREFILL_W4", "XEN_PREFILL_GEMM", "XEN_PREFILL_GEMM_ROWS",
                                      "XEN_PREFILL_A8_KEEP", "XEN_PREFILL_A8_BODY", "XEN_PREFILL_SHORT", "XEN_ATTN_SELECT", "XEN_SELECT_HEADS", "XEN_PREFILL_SELECT", "XEN_PREFILL_MERGE", "XEN_DECODE_ATTN", "XEN_DECODE_W4", "XEN_LM_HEAD_TILES"};
@@ -2671,7 +2671,7 @@ std::string unused_reason(const Spec &s, std::string_view arch, const Values &va
   if (s.key == "XEN_DRAFTER_MODEL" && v("XEN_DRAFTER") != "1") return "needs the drafter on";
   if (s.key == "XEN_DRAFTER_DEFER" && v("XEN_DRAFTER") != "1") return "needs the drafter on";  // MTP's KV rows too
   if ((s.key == "XEN_DRAFTER_CUT" || s.key == "XEN_DRAFTER_TREE" || s.key == "XEN_DRAFTER_TREE_SEQS" || s.key == "XEN_DRAFTER_MTP_FROM" || s.key == "XEN_DRAFTER_WIDE" ||
-       s.key == "XEN_DRAFTER_TREE_WIDE" || s.key == "XEN_DRAFTER_INT4") && (v("XEN_DRAFTER") != "1" || v("XEN_DRAFTER_MODEL").empty()))
+       s.key == "XEN_DRAFTER_TREE_WIDE" || s.key == "XEN_DRAFTER_TREE_NOISE" || s.key == "XEN_DRAFTER_INT4") && (v("XEN_DRAFTER") != "1" || v("XEN_DRAFTER_MODEL").empty()))
     return "needs the DFlash drafter";
   if ((s.key == "XEN_SEG_ROWS" || s.key == "XEN_DRAFT_DEPTHS") && v("XEN_DRAFTER") != "1") return "needs the drafter on";
   // Qwen38 drafts chains beside the MTP layer (src/arch/qwen38/serve.cpp)
@@ -2680,7 +2680,7 @@ std::string unused_reason(const Spec &s, std::string_view arch, const Values &va
     return "chains beside the MTP layer (XEN_DRAFTER_MTP_FROM)";
   if ((s.key == "XEN_DRAFTER_WIDE" || s.key == "XEN_DRAFTER_TREE_WIDE") && v("XEN_SEG_ROWS") == "8") return "only with 16-row segments (XEN_SEG_ROWS 16, the default)";
   if (s.key == "XEN_DRAFTER_TREE_WIDE" && v("XEN_DRAFTER_WIDE") == "0") return "only with 16-row drafts (XEN_DRAFTER_WIDE)";
-  if (s.key == "XEN_DRAFTER_TREE_WIDE" && v("XEN_DRAFTER_TREE") == "0") return "only with draft trees (XEN_DRAFTER_TREE)";
+  if ((s.key == "XEN_DRAFTER_TREE_WIDE" || s.key == "XEN_DRAFTER_TREE_NOISE") && v("XEN_DRAFTER_TREE") == "0") return "only with draft trees (XEN_DRAFTER_TREE)";
   if (s.key == "XEN_QUEUE_AGING" && v("XEN_QUEUE_POLICY") != "sjf") return "only with queue policy sjf";
   // Qwen38 TP4's experts are in 32-column quarters; the CPU kernels read 64-column halves (and on the
   // B70s every expert fits in VRAM at TP4: nothing is cold)

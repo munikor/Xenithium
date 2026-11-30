@@ -154,6 +154,8 @@ DFlash::DFlash(Fabric &fab, const std::string &dir, const std::string &target_di
   const int C = static_cast<int>(fab.size());
   if (C != 1 && C != 2 && C != 4) throw std::runtime_error("dflash: runs on one card (TP1), two (TP2) or four (TP4)");
   if (opt.slots < 1 || opt.slots > k::kMaxSegs) throw std::invalid_argument("dflash: slots 1..64");
+  if (opt.tree_noise && cfg_.kind != DFlashConfig::Kind::dspine)
+    throw std::invalid_argument("dflash: tree noise (--drafter-tree-noise 1) scores DSpine trees; " + dir + " is a DFlash 2 drafter");
   if ((!tcfg.gather && static_cast<int>(tcfg.embed.size()) != C) || (opt.vocab == 0 && static_cast<int>(tcfg.lm.size()) != C))
     throw std::invalid_argument("dflash: the target's embedding table (or gather) and lm_head rows per card");
   if (cfg_.hidden != tcfg.hidden || cfg_.vocab != tcfg.vocab || cfg_.target_layers_total != tcfg.layers)
@@ -808,14 +810,10 @@ void DFlash::submit(int ns, int ctx_rows, int block_rows, int ctx_row0, int tree
     q.memcpy(cd.noise, host_ + kNoiseOff, static_cast<size_t>(ns) * sizeof(k::DraftNoiseRec));  // read at replay
     if (cfg_.kind == DFlashConfig::Kind::dspine) {
       const k::DsTail tail{cd.res, H, eps, cd.brms, cd.bmsg};
-      static const bool tree_noise = [] {  // read once: the graphs of a pass record this choice
-        const char *e = std::getenv("XEN_DS_TREE_NOISE");
-        return e && e[0] == '1';
-      }();
       if (tree > 0)  // DSpine's best-first tree
         k::ds_tree(q, ns, block_rows, cd.keys, cd.bpacked, cd.tsv, cd.tg, cd.bbias, tail, sub_k_, sub_s0_, tree, static_cast<float>(opt_.tree_cut), cd.drafts,
                    static_cast<float>(1.0 / (opt_.tree_temp > 0 ? opt_.tree_temp : 1.5)),  // DSpine's auto 1.5
-                   tree_noise ? cd.noise : nullptr);
+                   opt_.tree_noise ? cd.noise : nullptr);
       else
         k::ds_select(q, ns, block_rows, cd.keys, cd.bpacked, cd.tsv, cd.tg, cd.bbias, tail, sub_k_, sub_s0_, cd.drafts, cd.noise);
     } else {
@@ -856,8 +854,8 @@ std::vector<std::vector<int32_t>> DFlash::pass(const std::vector<Seg> &segs, int
   for (size_t c = 0; c < C; ++c) fab_.compute(c).wait();  // the pinned words of the last pass are free
   const auto t0 = std::chrono::steady_clock::now();
   // A tree for one greedy sequence (DFlash 2's selector or DSpine's), or a tree per segment for steps of up to tree_seqs
-  // sequences. Sampled segments draft the same tree (the engine walks it with the sampler's draws); with XEN_DS_TREE_NOISE=1
-  // (DSpine, DICE) their tree scores also carry those draws. The tree holds at most the step's depth (block_rows - 1 drafts):
+  // sequences. Sampled segments draft the same tree (the engine walks it with the sampler's draws); with
+  // DFlashOptions::tree_noise (DSpine) their tree scores also carry those draws. The tree holds at most the step's depth (block_rows - 1 drafts):
   // a best-first tree of that budget, not the preorder prefix of a larger one (several sequences draft shallower blocks).
   const int tree = drafts_trees_at(std::max(ns, step_seqs)) && block_rows >= 2
                        ? std::min({block_rows > k::kStepRows8 ? opt_.tree_wide : opt_.tree, k::kTreeRows - 1, block_rows - 1})

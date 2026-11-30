@@ -119,6 +119,11 @@ struct DFlashOptions {
   // The tree's temperature (each node's 16 candidate scores / tree_temp before their log-softmax: the weights that
   // decide breadth vs depth). 0 = by drafter: DSpine 1.5, DFlash 2 1.
   double tree_temp = 0;
+  // DSpine trees (kernels::ds_tree's noise): a sampled segment (its noise record's inv_t > 0) scores each candidate as
+  // the chain does, score x inv_t + the sampler's Gumbel noise at that output position, in place of tree_temp; greedy
+  // segments keep the tree_temp scores. Only which nodes are verified changes, so the output distribution stays the
+  // target's. A DFlash 2 drafter refuses it (df_tree has no such score).
+  bool tree_noise = false;
   // > 0 = passes of up to 16 block rows (DSpine's whole trained block; a 16-row verify of one sequence) and their trees
   // of up to tree_wide nodes (a pass of more than 8 block rows; 1..15). The model's 16-row GDN log goes with it
   // (ModelOptions::seg_rows 16).

@@ -553,7 +553,7 @@ Model::Model(Fabric &fab, const std::string &dir, const ModelOptions &opt) : fab
     dop.ctx_defer = opt.dflash_ctx_defer;
     dop.conf_cut = opt.dflash_conf_cut;
     dop.tree = opt.dflash_tree, dop.tree_cut = opt.dflash_tree_cut;
-    dop.tree_seqs = opt.dflash_tree_seqs, dop.tree_temp = opt.dflash_tree_temp;
+    dop.tree_seqs = opt.dflash_tree_seqs, dop.tree_temp = opt.dflash_tree_temp, dop.tree_noise = opt.dflash_tree_noise;
     dop.wide = rows_max_ >= k::kGdnWideRows ? 1 : 0, dop.tree_wide = opt.dflash_tree_wide;
     DFlashTarget tg;  // the shared drafter takes the target's sizes, embedding tables and lm_head rows
     tg.hidden = cfg_.hidden, tg.layers = cfg_.layers, tg.vocab = cfg_.vocab, tg.eos = cfg_.eos;

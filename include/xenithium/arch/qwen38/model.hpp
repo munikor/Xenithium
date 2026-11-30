@@ -232,6 +232,7 @@ struct ModelOptions {
   double dflash_tree_cut = 0;
   int dflash_tree_seqs = 1;
   double dflash_tree_temp = 1.5;
+  bool dflash_tree_noise = false;  // DFlashOptions::tree_noise (DSpine drafters)
   // The target state a feature is (the capture point): 0 = the completed output of layer id (the multi-stream residual
   // right after layer id + 1's attention mixer combined it), 1 = one layer earlier (after layer id's attention mixer).
   // The checkpoint's features are completed, zero-based layer outputs: 0.

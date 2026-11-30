@@ -95,7 +95,7 @@ serve::Options resolve(serve::Options o, std::string_view arch_id) {
   if (o.drafter_model.empty()) o.drafter = 0;
   if (flint && o.drafter != 0) {
     if (o.seg_rows == 16) o.seg_rows = 8;  // 16 = the default; flint's steps hold 8 rows, so it runs 8 (the load line says)
-    o.drafter_tree = 0, o.drafter_tree_seqs = 1, o.drafter_wide = 0, o.drafter_mtp_from = 0, o.draft_vocab = 0;
+    o.drafter_tree = 0, o.drafter_tree_seqs = 1, o.drafter_tree_noise = 0, o.drafter_wide = 0, o.drafter_mtp_from = 0, o.draft_vocab = 0;
     o.drafter_int4 = 0;  // (its drafter's matrices stay int8 per row: int4 is built for the 27B's drafters only)
   }
   if (flint) {
@@ -169,6 +169,7 @@ ModelOptions model_options(const serve::Options &o, bool flint) {
     mo.dflash_conf_cut = o.drafter_cut;
     mo.dflash_tree = o.drafter_tree;  // DDTree
     mo.dflash_tree_seqs = o.drafter_tree_seqs;
+    mo.dflash_tree_noise = o.drafter_tree_noise != 0;
     mo.seg_rows = o.seg_rows, mo.dflash_tree_wide = o.drafter_tree_wide;  // 16 needs DSpine b16 (the model checks the block)
     mo.mtp_from = o.drafter_mtp_from;  // both drafters
     mo.dflash_dense_bytes = o.drafter_int4 != 0 ? 4 : 1;  // q, o, gate | up, down as int4 (RTN at load)
