@@ -358,13 +358,14 @@ const char *brief_of(std::string_view key) {
       {"XEN_DRAFTER_TREE_NOISE",
        "DSpine draft trees (`XEN_DRAFTER_TREE`), sampled requests: rank each candidate of the tree with the request's own random draw at that position (its score / temperature + the sampler's noise, as the drafted lines do) instead of the tree temperature. Greedy requests are unchanged.\n"
        "\n"
-       "`0`  the tree temperature's scores (the default)\n"
-       "`1`  the draws in the tree scores\n"
+       "`auto`  the default: requests sampled at temperature 0.9 or higher\n"
+       "`on`  every sampled request\n"
+       "`off`  the tree temperature's scores only\n"
        "\n"
-       "Gives (1): + tokens per step at temperature 1.0 (the checkpoint's default): +3 % at 1-2 streams, +5 % on maths and code.\n"
-       "Takes (1): - tokens per step at lower temperatures: -1.5 % at 0.7, -5 % on chat.\n"
-       "Output: the same distribution (the sampler's draw decides every token). A seeded reply can differ from a run without it: other verify rows can flip a near-tie.\n"
-       "Note: DSpine drafters only; a DFlash 2 drafter refuses it."},
+       "Gives: + tokens per step at 1-2 streams: +1.3 % at temperature 0.9, +3 % at 1.0 (the checkpoint's default; +5 % on maths and code).\n"
+       "Takes (`on`): - tokens per step below 0.9: -0.2 % at 0.8, -1.5 % at 0.7 (chat -3 to -5 %).\n"
+       "Output: the same distribution (the sampler's draw decides every token). A seeded reply can differ from a run with `off`: other verify rows can flip a near-tie.\n"
+       "Note: DSpine drafters only. A DFlash 2 drafter ignores `auto` and refuses `on`."},
       {"XEN_STEP_ROWS",
        "The most rows one decode step runs over all streams. A row is one token being checked.\n"
        "\n"
@@ -1517,8 +1518,9 @@ std::vector<Spec> schema() {
     s.unit = "streams";
   }
   {
-    auto &s = add("XEN_DRAFTER_TREE_NOISE", "Draws in the draft tree", spec, Kind::Bool);
+    auto &s = add("XEN_DRAFTER_TREE_NOISE", "Draws in the draft tree", spec, Kind::Choice);
     s.scope = Scope::Qwen35;
+    s.choices = {"auto", "on", "off"};
   }
   {
     auto &s = add("XEN_STEP_ROWS", "Step rows (all sequences)", spec, Kind::Choice);

@@ -154,8 +154,8 @@ DFlash::DFlash(Fabric &fab, const std::string &dir, const std::string &target_di
   const int C = static_cast<int>(fab.size());
   if (C != 1 && C != 2 && C != 4) throw std::runtime_error("dflash: runs on one card (TP1), two (TP2) or four (TP4)");
   if (opt.slots < 1 || opt.slots > k::kMaxSegs) throw std::invalid_argument("dflash: slots 1..64");
-  if (opt.tree_noise && cfg_.kind != DFlashConfig::Kind::dspine)
-    throw std::invalid_argument("dflash: tree noise (--drafter-tree-noise 1) scores DSpine trees; " + dir + " is a DFlash 2 drafter");
+  if (opt.tree_noise == DFlashOptions::TreeNoise::always && cfg_.kind != DFlashConfig::Kind::dspine)
+    throw std::invalid_argument("dflash: tree noise (--drafter-tree-noise on) scores DSpine trees; " + dir + " is a DFlash 2 drafter");
   if ((!tcfg.gather && static_cast<int>(tcfg.embed.size()) != C) || (opt.vocab == 0 && static_cast<int>(tcfg.lm.size()) != C))
     throw std::invalid_argument("dflash: the target's embedding table (or gather) and lm_head rows per card");
   if (cfg_.hidden != tcfg.hidden || cfg_.vocab != tcfg.vocab || cfg_.target_layers_total != tcfg.layers)
@@ -647,6 +647,19 @@ const char *const *DFlash::stage_names() {
   return n;
 }
 
+namespace {
+// ds_tree's noise for a DFlashOptions::tree_noise mode over the segments' records
+k::DsTreeNoise ds_tree_noise(DFlashOptions::TreeNoise mode, const k::DraftNoiseRec *rec) {
+  switch (mode) {
+    case DFlashOptions::TreeNoise::off: return {};
+    case DFlashOptions::TreeNoise::always: return {rec};
+    case DFlashOptions::TreeNoise::by_temperature:  // core::Sampler's inv_t is 1.0f / T: equal at T = the bound
+      return {rec, 1.0f / static_cast<float>(kTreeNoiseFromTemperature)};
+  }
+  return {};
+}
+}  // namespace
+
 // Every GPU operation of a pass (pass() fills the pinned words first). Recorded into graphs, or run directly with
 // DFlashOptions::profile (each stage waited and timed).
 void DFlash::submit(int ns, int ctx_rows, int block_rows, int ctx_row0, int tree) {
@@ -813,7 +826,7 @@ void DFlash::submit(int ns, int ctx_rows, int block_rows, int ctx_row0, int tree
       if (tree > 0)  // DSpine's best-first tree
         k::ds_tree(q, ns, block_rows, cd.keys, cd.bpacked, cd.tsv, cd.tg, cd.bbias, tail, sub_k_, sub_s0_, tree, static_cast<float>(opt_.tree_cut), cd.drafts,
                    static_cast<float>(1.0 / (opt_.tree_temp > 0 ? opt_.tree_temp : 1.5)),  // DSpine's auto 1.5
-                   opt_.tree_noise ? cd.noise : nullptr);
+                   ds_tree_noise(opt_.tree_noise, cd.noise));
       else
         k::ds_select(q, ns, block_rows, cd.keys, cd.bpacked, cd.tsv, cd.tg, cd.bbias, tail, sub_k_, sub_s0_, cd.drafts, cd.noise);
     } else {
