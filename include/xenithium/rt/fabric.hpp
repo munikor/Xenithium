@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -60,7 +61,9 @@ class Fabric {
   // each buffer). Here every other card copies kPeerCopyReadyBytes out of p and back while the queues are idle, so the
   // step's copies find p mapped (one 64-byte copy each way took 0.2-1.2 ms). p keeps its contents; it must have no
   // write pending on another queue than rank r's compute queue (that one is waited).
-  void ready_for_peer_copies(size_t r, void *p);
+  void ready_for_peer_copies(size_t r, void *p) { ready_for_peer_copies(r, std::span<void *const>(&p, 1)); }
+  // The same for several buffers of rank r: one wait for its queue, one line and one wait per other rank.
+  void ready_for_peer_copies(size_t r, std::span<void *const> ps);
   static constexpr size_t kPeerCopyReadyBytes = 64;  // one cache line
   void release(void *ptr);
 

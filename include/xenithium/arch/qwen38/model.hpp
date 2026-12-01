@@ -902,6 +902,7 @@ class Model {
   sycl::event pf_gdn_owner_inputs(int c, int lo, int hi, int layer);
   std::array<PfShared, 3> pf_gdn_owner_sets();
   void pf_gdn_owner_init();
+  void pf_ready_peer_targets();  // the prefill's peer copy targets mapped on the other cards (two or four cards)
   // each card's own rows of the lane to the other cards; written: per card the event of its last kernel that writes them
   // (empty = the copies follow everything on the card's queue so far)
   void pf_lane_share(int lane, std::span<const PfShared> sets, std::span<const sycl::event> written = {}, int tail = 0);

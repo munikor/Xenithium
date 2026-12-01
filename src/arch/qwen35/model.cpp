@@ -532,6 +532,7 @@ Model::Model(Fabric &fab, const std::string &dir, const ModelOptions &opt) : fab
       k::pair_rows_wire_init(fab.compute(static_cast<size_t>(c)), opt.prefill_chunk, H, cards_[c]->pf_wire.inbox).wait();
     }
   }
+  pf_ready_peer_targets();
   if (!opt_.prefill_slices) {  // h in the cards' stage arenas, the reduce on the mixers' wire
     std::vector<bf16 *> h;
     std::vector<const k::PairRowsWire *> w;
@@ -2551,6 +2552,20 @@ void Model::pf_wait_pending() {
   if (!pend_seq_) return;
   for (size_t c = 0; c < cards_.size(); ++c) k::pair_split_wait(fab_.compute(c), cards_[c]->pf_split, pend_seq_);
   pend_seq_ = 0;
+}
+
+// Every prefill buffer the other card's copies land in, mapped on it at load (Fabric::ready_for_peer_copies): a prompt
+// call's first copy into an unmapped one stalls until the owner's split-sum wait times out (measured on the 27B, two
+// cards: the warm-up took 9.7 s, 1.7 s with the buffers ready).
+void Model::pf_ready_peer_targets() {
+  if (cards_.size() < 2) return;
+  for (size_t c = 0; c < cards_.size(); ++c) {
+    const Card &cd = *cards_[c];
+    // the split sum's receive buffer, its back copies' outputs (pf_mix, pf_mlp) and the owner rows pf_norm shares
+    std::vector<void *> targets{cd.pf_split.recv, cd.pf_mix, cd.pf_mlp, cd.pf_res, cd.pf_xq, cd.pf_xs_rows};
+    std::erase(targets, nullptr);  // the buffers of a path this setup does not run
+    fab_.ready_for_peer_copies(c, targets);
+  }
 }
 
 // One chunk of m rows at pos_, layer-major. Slice s = rows [4 s, 4 s + r_s) at position pos_ + 4 s; its GDN parity and

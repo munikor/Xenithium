@@ -78,16 +78,19 @@ void *Fabric::alloc_mailbox(size_t r, size_t bytes) {
   return p;
 }
 
-void Fabric::ready_for_peer_copies(size_t r, void *p) {
+void Fabric::ready_for_peer_copies(size_t r, std::span<void *const> ps) {
   compute(r).wait();
   const auto free_line = [this](void *line) { release(line); };
   for (size_t o = 0; o < devs_.size(); ++o) {
     if (o == r) continue;
-    // a line on the copying card: p's first bytes go there and come back unchanged
+    // a line on the copying card: each p's first bytes go there and come back unchanged (in order on q)
     const std::unique_ptr<void, decltype(free_line)> line(alloc(o, kPeerCopyReadyBytes), free_line);
     sycl::queue &q = compute(o);
-    q.memcpy(line.get(), p, kPeerCopyReadyBytes);
-    q.memcpy(p, line.get(), kPeerCopyReadyBytes).wait();
+    for (void *p : ps) {
+      q.memcpy(line.get(), p, kPeerCopyReadyBytes);
+      q.memcpy(p, line.get(), kPeerCopyReadyBytes);
+    }
+    q.wait();
   }
 }
 

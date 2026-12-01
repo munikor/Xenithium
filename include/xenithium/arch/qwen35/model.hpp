@@ -701,6 +701,7 @@ class Model {
                PfNorm mode = PfNorm::both);
   bool pf_codes_only(int m) const;
   void pf_wait_pending();  // both cards wait for a pending split sum's peer rows
+  void pf_ready_peer_targets();  // the prefill's peer copy targets mapped on the other card (two cards)
 
   Fabric &fab_;
   Config cfg_;
