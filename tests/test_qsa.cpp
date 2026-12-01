@@ -380,9 +380,12 @@ std::vector<float> make_x(int H, uint32_t seed) {
 }
 
 bool g_every = false;  // run_step asks for QsaStep:every wherever the step's bound allows it
+// The step's host copies are waited (one wait: the queue is in order) because callers pass a temporary Step and an xb
+// they free or refill right after the call, and the runtime reads pageable host memory when a copy runs, not when it
+// is enqueued: without the wait a cold first run of 500 back-to-back steps wrote other rows' K / V.
 void run_step(Card &d, const Step &st, const std::vector<uint16_t> &xb, const k::PairWire *wire, int wire_parity, int qks) {
   d.q->memcpy(d.pos, &st.pos, 4);
-  d.q->memcpy(d.x, xb.data(), xb.size() * 2);
+  d.q->memcpy(d.x, xb.data(), xb.size() * 2).wait();
   k::QsaStep step{d.pos, st.bound ? kCap : st.pos + st.rows};
   step.every = g_every && step.pos_bound <= k::kQsaTopBlocks * k::kQsaCompress;
   k::qsa_decode(*d.q, d.s, st.rows, d.x, d.w, d.c, d.rope, step, d.sc, wire, wire_parity, d.out, qks);
