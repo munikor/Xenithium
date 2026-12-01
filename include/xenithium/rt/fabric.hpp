@@ -52,6 +52,16 @@ class Fabric {
   // got 68-4,000 wrong slots per run, 0 once exported). Mailboxes only: peer residency may mirror the buffer
   // into host RAM (compute-runtime #968), so keep these small.
   void *alloc_mailbox(size_t r, size_t bytes);
+  // Readies device memory of rank r (from alloc, at least kPeerCopyReadyBytes) for copies that the other ranks' queues
+  // make into it (the four-card copy path, kernels/comm/wire.hpp). The first copy a card makes into another card's
+  // plain allocation has the runtime export it, import and bind it on the copying card, and the host blocks until the
+  // owner card's queue is idle; in a step the owner is then spinning on that copy's own flag, so the exchange waits out
+  // its spin limit and reports a timeout (measured: a 1,000 ms submit, the owner's wait limit, on the first copy of
+  // each buffer). Here every other card copies kPeerCopyReadyBytes out of p and back while the queues are idle, so the
+  // step's copies find p mapped (one 64-byte copy each way took 0.2-1.2 ms). p keeps its contents; it must have no
+  // write pending on another queue than rank r's compute queue (that one is waited).
+  void ready_for_peer_copies(size_t r, void *p);
+  static constexpr size_t kPeerCopyReadyBytes = 64;  // one cache line
   void release(void *ptr);
 
   // Driver's answer, not a promise: a peer copy across VMM blocks can still hang

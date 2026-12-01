@@ -1745,6 +1745,15 @@ void Model::dec_owner_init() {
     K.own.mw.copy = moe_copy[static_cast<size_t>(c)];
     K.msc.acc = static_cast<float *>(zeroed(c, static_cast<size_t>(k::kMoeRows) * H * sizeof(float)));
   }
+  // Every buffer the peers' copies land in, mapped on them now: a step's first copy into an unmapped one stalls until
+  // the owner's wait times out (Fabric::ready_for_peer_copies).
+  for (int c = 0; c < nc_; ++c) {
+    const size_t sc = static_cast<size_t>(c);
+    const Card &K = *cards_[sc];
+    const k::HcState &st = head_->state(c);
+    const std::array<void *, 8> targets{K.xa, K.xm, K.ya, head_->card(c).out, st.res[0], st.res[1], attn_copy[sc].recv[sc], moe_copy[sc].recv[sc]};
+    for (void *p : targets) fab_.ready_for_peer_copies(sc, p);
+  }
 }
 
 k::HcEvents Model::dec_mixer(int c, int rows, const DecMixer &m) {

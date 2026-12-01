@@ -429,6 +429,12 @@ DFlash::DFlash(Fabric &fab, const std::string &dir, const std::string &target_di
       cd.own_share.copy.flags.lines = share_lines;
       cd.own_share.copy.flags.count = static_cast<uint32_t *>(zeroed(c, k::kOwnerCopyCountBytes, false));
     }
+    // Every buffer the peers' copies land in (the sums' receive buffers, the shared outputs), mapped on them now: a
+    // pass's first copy into an unmapped one stalls until the owner's wait times out (Fabric::ready_for_peer_copies).
+    for (int c = 0; c < C; ++c) {
+      const Card &cd = cards_[static_cast<size_t>(c)];
+      for (void *p : std::array<void *, 4>{recv[static_cast<size_t>(c)], cd.t, cd.mix, cd.mlp}) fab.ready_for_peer_copies(static_cast<size_t>(c), p);
+    }
   }
   host_ = static_cast<int32_t *>(fab.alloc_host(kHostWords * 4));
   std::memset(host_, 0, kHostWords * 4);
