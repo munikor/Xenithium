@@ -1113,6 +1113,19 @@ double Model::vram_free_gib() {
   return lo < 1e30 ? lo / 1073741824.0 : -1;
 }
 
+// Frees every card's K / V (+ scales, bounds, rings) once the compute queues drained. The recorded step graphs and the
+// kept layouts point into them: they go first.
+void Model::kv_release() {
+  for (size_t c = 0; c < cards_.size(); ++c) fab_.compute(c).wait();
+  graphs_.reset();
+  lend_forget();
+  for (auto &mem : kv_mem_) {
+    for (void *p : mem) fab_.release(p);
+    mem.clear();
+  }
+  std::fill(kv_bytes_.begin(), kv_bytes_.end(), size_t{0});
+}
+
 // (Re)allocates the K / V (+ scales) of every attention layer and the drafter for `pool` physical pages per card; the
 // page table (slots x capacity / 64 ints per card) once. Every slot holds no page afterwards (or every page: fixed).
 void Model::kv_alloc(int64_t pool) {
@@ -1122,9 +1135,7 @@ void Model::kv_alloc(int64_t pool) {
   // kernel offsets are int element indices: pages x kv heads x 64 tokens x 256 dims stays below 2^31
   if (static_cast<double>(pool) * attn_.shape_of(0).hkv() * k::kQsaPage * k::kQsaDim >= 2147483648.0)
     throw std::runtime_error("qwen35 model: the KV pool exceeds the kernels' int offsets (2^31 elements per layer)");
-  for (int c = 0; c < C; ++c) fab_.compute(static_cast<size_t>(c)).wait();
-  graphs_.reset();  // recorded step graphs point at the KV buffers freed below (kv_fit after a warm-up)
-  lend_forget();  // and so do the kept layouts
+  kv_release();
   if (opt_.kv_pool_tokens == 0) kvp_ = model::KvPages(opt_.slots, slot_pages, static_cast<int>(pool), false);
   else kvp_ = model::KvPages(opt_.slots, slot_pages, static_cast<int>(pool), true, opt_.kv_pool_scramble);
   const size_t P = static_cast<size_t>(pool);
@@ -1132,8 +1143,6 @@ void Model::kv_alloc(int64_t pool) {
   kv_mem_.resize(static_cast<size_t>(C));
   for (int c = 0; c < C; ++c) {
     Card &cd = *cards_[static_cast<size_t>(c)];
-    for (void *p : kv_mem_[static_cast<size_t>(c)]) fab_.release(p);
-    kv_mem_[static_cast<size_t>(c)].clear();
     auto dev = [&](size_t bytes, bool kv) {
       bytes = std::max<size_t>(bytes, 4096);
       void *p = fab_.alloc(static_cast<size_t>(c), bytes);
@@ -1200,17 +1209,25 @@ int64_t Model::kv_fit(double reserve_gib) {
   if (pf_.active) throw std::logic_error("qwen35 model: kv_fit with a prefill call pending");
   for (int s = 0; s < slots(); ++s)
     if (kvp_.held_pages(s) > 0) throw std::logic_error("qwen35 model: kv_fit with sequences holding pages (reset every slot first)");
+  // Free the load's pool first and size from the free VRAM read then. The pool counts as used only as far as it is
+  // resident (pages never written are not), so the free reading already counted its unwritten part as free, and its
+  // bytes + the free reading counted that part twice: freeing a 4.32 GiB pool of the 27B TP1 gave 1.63 GiB back, and
+  // the pool sized from the sum (11.33 GiB on ~8.8 free) overcommitted the card or ran out of device memory at the next
+  // submit.
+  kv_release();
   const double free = vram_free_gib();
   if (free < 0) throw std::runtime_error("qwen35 model: sysman free VRAM unavailable; pass kv_pool_tokens");
-  // the tighter card: what the pool holds now + what is free beyond the reserve
+  // the tighter card: the free VRAM beyond the reserve, less the sliding layers' rings (allocated again at their size)
   int64_t fit = INT64_MAX;
   for (size_t c = 0; c < cards_.size(); ++c) {
-    const double have = static_cast<double>(kv_bytes_[c] - ring_bytes_of(static_cast<int>(c))) + (free - reserve_gib) * 1073741824.0;
+    const double have = (free - reserve_gib) * 1073741824.0 - static_cast<double>(ring_bytes_of(static_cast<int>(c)));
     fit = std::min<int64_t>(fit, have > 0 ? static_cast<int64_t>(have / static_cast<double>(kv_page_bytes(static_cast<int>(c)))) : 0);
   }
   const int64_t slot_pages = cap_ / k::kQsaPage;
-  if (fit < slot_pages)
+  if (fit < slot_pages) {
+    kv_alloc(slot_pages);  // the load's one context again, so the model stays whole
     throw std::runtime_error("qwen35 model: the VRAM left (" + std::to_string(free) + " GiB free) holds less than one context of KV");
+  }
   kv_alloc(fit);
   for (int s = 0; s < slots(); ++s) seqs_[static_cast<size_t>(s)] = Seq{}, self_reset(s);
   std::fill(qsa_covered_.begin(), qsa_covered_.end(), -1);  // the trained history described the freed KV

@@ -381,10 +381,10 @@ class Model {
   int64_t kv_free_tokens() const { return kvp_.free_tokens(); }
   int64_t kv_used_tokens() const { return kvp_.used_tokens(); }
   size_t kv_bytes(int c) const { return kv_bytes_.at(static_cast<size_t>(c)); }  // KV of the target + drafter on card c
-  // Auto pool (kv_pool_tokens -1): the load allocates one context of pages; kv_fit then re-allocates the pool to what it
-  // holds now + the tighter card's free VRAM beyond reserve_gib (capped at slots x context). Call it after a warm-up: the
-  // runtime takes VRAM on first use of the kernels, and an allocation counts in sysman's free VRAM only once it is
-  // resident. Every slot must be empty (no pages held). Returns the pool's tokens.
+  // Auto pool (kv_pool_tokens -1): the load allocates one context of pages; kv_fit then frees that pool and allocates
+  // the tighter card's free VRAM beyond reserve_gib (capped at slots x context), read after the release. Call it after a
+  // warm-up: the runtime takes VRAM on first use of the kernels, and an allocation counts in sysman's free VRAM only
+  // once it is resident. Every slot must be empty (no pages held). Returns the pool's tokens.
   int64_t kv_fit(double reserve_gib);
   // KV lending (ModelOptions::kv_lend). lend_idle (the engine's idle work): the layouts whose pages are free again are
   // lent again, then up to max_fill layouts not repacked yet are (returns what it did; 0 = nothing left).
@@ -810,10 +810,11 @@ class Model {
   void kv_cow(int slot, int64_t pos);
   uint64_t kv_cow_pages_ = 0;  // copy-on-write events (checks)
   void kv_alloc(int64_t pool_pages);       // (re)allocate the pool's K / V for every attention layer + the drafter
+  void kv_release();                       // free them (and what points into them: graphs, lent layouts)
   size_t kv_page_bytes(int c) const;
   size_t ring_bytes_of(int c) const;
   double vram_free_gib();                  // the tighter card's free VRAM (sysman; -1 without ModelOptions::loader)
-  std::vector<std::vector<void *>> kv_mem_;  // [card] the KV buffers (freed by kv_alloc)
+  std::vector<std::vector<void *>> kv_mem_;  // [card] the KV buffers (freed by kv_release)
   // KV lending (ModelOptions::kv_lend)
   struct LendMat {
     const uint8_t *w = nullptr;
