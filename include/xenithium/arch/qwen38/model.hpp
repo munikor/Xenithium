@@ -725,7 +725,7 @@ class Model {
   void multi_hidden(int rows, std::vector<uint16_t> &out);
   // Do the two cards hold bit-identical residuals and final-mixer outputs now?
   bool cards_agree();
-  // Mailbox timeouts on any wire (pick, pair sums, MoE), OR over both cards; 0 = none.
+  // Mailbox timeouts on any wire (pick, pair sums, MoE, the drafter's << 4), OR over the cards; 0 = none.
   uint32_t wire_errors();
 
   // The last step's routing (card 0's records; both cards route identically): ids

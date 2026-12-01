@@ -287,6 +287,7 @@ class Backend final : public serve::Backend {
     const double ms = be.warm_up(serve::warm_plan(tok, adapter_->prefill_chunk(), adapter_->capacity(), be.model().prompt_logprobs, m.slots()));
     m.set_learning(true);
     std::fprintf(stderr, "server: warm-up took %.0f ms (step graphs recorded %d, drafter graphs %d)\n", ms, m.graphs_recorded() - g0, m.mtp_graphs_recorded() - d0);
+    serve::log_warm_up_wire_errors(m.wire_errors());
     // The same graphs at every longer QSA bound bucket, recorded without running, so the first request past 65,536
     // tokens (131,072, ...) does not record them. With --conf-rows the layout set comes between: first the buckets
     // the layouts cover (up to kLayoutBoundMax), then the layouts there, then the longer buckets. The graph VRAM the

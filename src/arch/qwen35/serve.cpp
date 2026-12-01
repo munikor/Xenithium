@@ -436,6 +436,7 @@ class Backend final : public serve::Backend {
     if (warmup) {
       const double ms = be.warm_up(serve::warm_plan(tok, adapter_->prefill_chunk(), adapter_->capacity(), be.model().prompt_logprobs));
       std::fprintf(stderr, "server: warm-up took %.0f ms; VRAM free %.2f GiB\n", ms, serve::vram_free_gib(*loader_, *fab_));
+      serve::log_warm_up_wire_errors(model_->wire_errors());
     }
     if (o_.kv_pool_tokens < 0) {  // the auto pool takes the VRAM left once the kernels ran (the warm-up)
       // without a warm-up the runtime's first-use VRAM is not taken yet: keep it free too
