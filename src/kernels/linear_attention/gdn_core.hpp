@@ -18,6 +18,11 @@ constexpr int kD = kGdnDim;  // 128
 // Value rows of S per work-item (32 items per head).
 constexpr int kVR = 4;
 constexpr int kOutKSplit = 8;  // out_proj [hidden][val_w]: its k split
+// The committed S's store: past L2, through L1 as a stream. Where device memory is compressed (the runtime's default
+// on host kernel 7.2.7 at any card count; on 7.0 with one card visible) an L1- and L2-uncached store runs ~4x slower:
+// the core at 16 x 1 on one TP4 card, 211 us a layer with both uncached against 58 with this pair (59-60 with either
+// on uncompressed memory).
+inline constexpr auto kStateStore = esimd::properties{esimd::cache_hint_L1<esimd::cache_hint::streaming>, esimd::cache_hint_L2<esimd::cache_hint::uncached>};
 
 template <int VR, bool SWISH, int NR, int NP, int ABI, int KM, bool TREE>
 class GdnCoreK;
@@ -389,13 +394,11 @@ sycl::event core(sycl::queue &q, const GdnShape &s, int rows, const bf16 *x, con
           if (t == last) {
 #pragma unroll
             for (int j = 0; j < VR; ++j) {
-              // the committed S bypasses L1 and L2 (uncached; LSC hint stores take <= 64 elements):
-              // nothing reads it before the next step, and the 1.5 MB per layer does not drain through L2 into the next
-              // GEMM's weight stream. Same bits.
+              // the committed S bypasses L2 (LSC hint stores take <= 64 elements): nothing reads it before the next
+              // step, and the 1.5 MB per layer does not drain through L2 into the next GEMM's weight stream. Same bits.
 #pragma unroll
               for (int h = 0; h < kD; h += 64)
-                esimd::block_store<float, 64>(Sp + j * kD + h, Sb.template select<64, 1>(j * kD + h),
-                                              esimd::properties{esimd::cache_hint_L1<esimd::cache_hint::uncached>, esimd::cache_hint_L2<esimd::cache_hint::uncached>});
+                esimd::block_store<float, 64>(Sp + j * kD + h, Sb.template select<64, 1>(j * kD + h), kStateStore);
             }
           }
           if constexpr (TREE) {
