@@ -245,6 +245,7 @@ project's `models/` folder, which also holds the per-model settings files (the s
 your own beside them, git-ignored). To serve checkpoints from your own folder, set `XEN_MODELS_DIR=<folder>` in
 `server.env` (e.g. `XEN_MODELS_DIR=$HOME/models`): the launcher scans it for the model list and the DFlash drafter
 lists; the server itself never reads it. `--models DIR` to `scripts/launch.sh` overrides the folder for one run.
+What a checkpoint folder contains, where it lives and how to download one is in [docs/models.md](docs/models.md).
 
 ## Run with Docker Compose
 
@@ -326,6 +327,7 @@ Chat templates: by default the checkpoint's own `chat_template.jinja` is rendere
 
 | Document | What is in it |
 | --- | --- |
+| [docs/models.md](docs/models.md) | The models folder: what a checkpoint directory contains, where it lives, and how to download a model |
 | [docs/server-env.md](docs/server-env.md) | Every server setting: environment variable, flag, default, the measurements behind it |
 | [docs/launcher.md](docs/launcher.md) | The launcher TUI: screens, keys, files |
 | [docs/lora.md](docs/lora.md) | LoRA adapters on the dense models: what loads, how the deltas are placed, the measured cost |
