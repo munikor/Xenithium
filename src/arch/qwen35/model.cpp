@@ -3212,7 +3212,12 @@ bool Model::pf_step(int layers) {
   std::vector<const bf16 *> add(C);
   for (int s = head_all ? 0 : (last ? S - 1 : S); s < S; ++s) {
     for (size_t c = 0; c < C; ++c) {
-      fab_.compute(c).memcpy(head_->card(static_cast<int>(c)).res, cards_[c]->pf_res + s * sl, static_cast<size_t>(rows[s]) * H * 2);
+      {  // a copy kernel, not a d2d q.memcpy: final_norm right behind it reads the destination, and on the B60
+         // (L0 v2) a d2d memcpy on an in-order queue was seen overtaken by the next kernel (trained qsa publish_tail)
+        auto *dst = reinterpret_cast<uint16_t *>(head_->card(static_cast<int>(c)).res);
+        const auto *src = reinterpret_cast<const uint16_t *>(cards_[c]->pf_res + s * sl);
+        fab_.compute(c).parallel_for(sycl::range<1>(static_cast<size_t>(rows[s]) * H), [=](sycl::id<1> i) { dst[i] = src[i]; });
+      }
       add[c] = cards_[c]->pf_mlp + s * sl;
     }
     head_->final_norm(rows[s], add);
@@ -3430,8 +3435,12 @@ void Model::pf_tail_many(double split_ms) {
     auto &q = fab_.compute(c);
     for (int i = 0; i < K; ++i) {
       const size_t r = static_cast<size_t>(pf_.segs[static_cast<size_t>(i)].row0 + pf_.segs[static_cast<size_t>(i)].m - 1);
-      q.memcpy(head_->card(static_cast<int>(c)).res + static_cast<size_t>(i) * H, cd.pf_res + r * H, row);
-      q.memcpy(cd.pf_mix + static_cast<size_t>(i) * H, cd.pf_mlp + r * H, row);  // (pf_mix is free after the last layer)
+      // copy kernels, not d2d q.memcpy: final_norm right behind reads both (a d2d memcpy was seen overtaken on the B60)
+      auto *d0 = reinterpret_cast<uint16_t *>(head_->card(static_cast<int>(c)).res + static_cast<size_t>(i) * H);
+      const auto *s0 = reinterpret_cast<const uint16_t *>(cd.pf_res + r * H);
+      auto *d1 = reinterpret_cast<uint16_t *>(cd.pf_mix + static_cast<size_t>(i) * H);  // (pf_mix is free after the last layer)
+      const auto *s1 = reinterpret_cast<const uint16_t *>(cd.pf_mlp + r * H);
+      q.parallel_for(sycl::range<1>(static_cast<size_t>(H)), [=](sycl::id<1> j) { d0[j] = s0[j]; d1[j] = s1[j]; });
     }
     add[c] = cd.pf_mix;
   }

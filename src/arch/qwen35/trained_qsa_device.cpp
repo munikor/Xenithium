@@ -452,7 +452,12 @@ Device::~Device()=default;
 namespace {
 void publish_tail(sycl::queue &q,const History &h,int slot,int pos,int rows,const float *raw) {
   const int end=pos+rows, from=std::max(pos,end-end%4), n=end-from;
-  if (n>0) q.memcpy(h.tail+(size_t(slot)*4+from%4)*dim,raw+size_t(from-pos)*dim,size_t(n)*dim*sizeof(float));
+  // A kernel, not q.memcpy: raw is often the banks' shared pf_raw, which the next bank overwrites right behind it on
+  // the same in-order queue; on the B60 (L0 v2, copy offload) the d2d memcpy was overtaken by that kernel.
+  if (n<=0) return;
+  float *dst=h.tail+(size_t(slot)*4+from%4)*dim;
+  const float *src=raw+size_t(from-pos)*dim;
+  q.parallel_for(sycl::range<1>(size_t(n)*dim),[=](sycl::id<1> i) { dst[i]=src[i]; });
 }
 }
 k::GqaTrainedPrefill Device::prefill(int card,const k::gqa_bf16 *x,int rows,int slot,int pos,int bank_layer,int fa_rows,int thw_row0) {
