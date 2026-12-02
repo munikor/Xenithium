@@ -66,6 +66,21 @@ build/xenithium-bench run --set concurrency.levels=1,2,4,8    # a server with 8 
 The [benchmarking guide](docs/bench-guide.md) explains how it measures, suites and scenarios; [docs/bench.md](docs/bench.md) is
 the full reference.
 
+## Trained QSA: faster long-context decode
+
+Dense attention reads the whole KV cache for every token. Trained QSA (query-aware sparse attention) scores the cache with a small trained selector and reads only the best 512 four-token blocks, so decode stays fast as the context grows. It is opt-in; with the bank unset, nothing changes.
+
+| | dense | trained QSA |
+| --- | --- | --- |
+| Reads per decoded token | the whole KV cache | the selected blocks (above 8,192 tokens) |
+| 4 users at 200k context (joint tok/s) | 159.76 | 203.01 |
+| 5 users at 176k context (joint tok/s) | 164.98 | 192.03 |
+| Needs | nothing | a trained bank, `--kv int8-v4` |
+
+These are the benchmark-only numbers from [docs/trained-k8v4-qsa.md](docs/trained-k8v4-qsa.md), which also holds the short-context and stock-scheduler results.
+
+**Get the bank.** The [trained QSA bank v3 on Hugging Face](https://huggingface.co/Wrapzii/xenithium-qsa-v3-qwen3.8-27b) has a bank for Qwen3.8-27B-class models (Swift-1.5 27B), with its sha256 and training recipe. Put `qsa-indexers.safetensors` in a directory and start the server with `XEN_TRAINED_QSA_DELTA_DIR=<that directory>` and `--kv int8-v4`. For the fastest setup, use the preset `XEN_MODEL_ENV=swift15-27b-int4-baked-qsa scripts/start-server.sh`; its switches are in [docs/recommended-settings.md](docs/recommended-settings.md). Do not combine it with `--attn-select`.
+
 ## Supported models
 
 | Model | Arch | Cards | Checkpoint (`~/models/...`) | Drafter (`~/models/...`) |
