@@ -59,8 +59,8 @@
 // --prefill-gemm-rows N [1024] qwen35 with --prefill-gemm onednn: the rows per call from which the wide W4A8 GEMMs
 //   take oneDNN (128..4096). Below 1024: shorter prompts take oneDNN's rounding (a numerics change), and it pays only
 //   while --kv-lend keeps the layouts
-// --prefill-cold-stage N [16] VRAM blobs per card for copying a prefill call's multi-segment cold experts once
-//   (0 = read every segment over PCIe)
+// --prefill-cold-stage N [128] VRAM blobs per card for copying a prefill call's multi-segment cold experts once, taken
+//   only when some experts stay in host RAM (0 = read every segment over PCIe)
 // --prefill-fetch N [0] qwen38 on two cards: VRAM for N cold expert blobs per layer, three times per card; a prompt
 //   call of 4,096 rows and more copies each layer's cold experts (up to N) into it on the copy engine while the layers
 //   before it compute, instead of its MoE reading them over PCIe (0 = off); identical output

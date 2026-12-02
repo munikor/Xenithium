@@ -36,7 +36,7 @@ xenithium-server --model ~/models/swift15-27b-int4-baked --tp 2 --card 0 --slots
   --decode-attn auto --decode-w4 exact --decode-moe w4a16 --gdn-w4 int8 --wire bf16 \
   --prefill-chunk 2048 --prefill-select 256 --prefill-attn auto --prefill-w4 a8 --prefill-a8-body auto \
   --prefill-gemm onednn-all --prefill-gemm-rows 512 --prefill-wire auto --prefill-moe w4a16 \
-  --prefill-dense w8a8-row --prefill-merge 16 --prefill-cold-stage 16 --prefill-stall-ms 100 \
+  --prefill-dense w8a8-row --prefill-merge 16 --prefill-cold-stage 128 --prefill-stall-ms 100 \
   --prefill-part-ms -1 --prefill-short 32 --attn-tail 2 --attn-select 0 \
   --lm-head auto --lm-head-tiles 32 --draft-head auto --w4-items 1024 --select-heads auto \
   --kv-lend on --kv-lend-keep 32768 --kv-lend-park-s 3600 --kv-lend-pressure kv --kv-lend-grace-s 60 \

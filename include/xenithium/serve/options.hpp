@@ -56,7 +56,7 @@ struct Options {
   std::string prefill_a8_body = "auto";  // auto | slm | direct: qwen35 W4A8 prefill GEMM body
   std::string prefill_moe = "auto";  // qwen38: auto | w4a8 | w4a16 | w4a16-fast (auto: w4a8 on four cards, else w4a16)
   std::string prefill_dense = "w8a8-row";  // qwen38
-  int prefill_cold_stage = 16;  // qwen38
+  int prefill_cold_stage = 128;  // qwen38
   int prefill_fetch = 0;        // qwen38 (two cards)
   std::string kv_lend = "on";  // qwen38: the KV pool's free pages hold cold experts (on|off)
   int64_t kv_lend_keep = 32768;  // qwen38: KV tokens kept free below the lent pages

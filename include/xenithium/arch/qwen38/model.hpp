@@ -285,11 +285,13 @@ struct ModelOptions {
   // row core; false = every row on the row core (the numerics). Calls cut at multiples of 64
   // give the same bits as one call either way.
   bool gdn_scan = true;
-  // Prefill cold-expert staging: VRAM for this many expert blobs per card (out of the hot
-  // budget). A prefill call of >= 256 rows copies each cold expert routed to >= 2 of its 16-row
-  // segments there once (most segments first) instead of reading it over PCIe once per segment; the
-  // same bytes, so the same bits. 0 = off.
-  int prefill_cold_stage = 16;
+  // Prefill cold-expert staging: VRAM for this many expert blobs per card, taken from the hot
+  // budget only when some experts stay in host RAM. A prefill call of >= 64 rows copies each cold
+  // expert routed to >= 2 of its 16-row segments there once (most segments first) instead of reading
+  // it over PCIe once per segment; the same bytes, so the same bits. 0 = off. Measured on two cards
+  // with ~42 % of the experts cold, 4,096-row calls: 128 reads prompts within 1 % of 256 and 512
+  // (those two time the same: no layer has more such experts); 16 read them at 61-81 % of that.
+  int prefill_cold_stage = 128;
   // The layer-ahead fetch (prefill.cpp pf_fetch_some): VRAM for this many cold expert blobs per layer, kPfFetchBufs
   // times per card. A prefill call of kPfFetchMinRows rows and more on two cards copies each layer's cold experts (the
   // first this many by id; the rest stay as they were) into a buffer on the copy engine while the layers before it
@@ -873,6 +875,7 @@ class Model {
   size_t pf_fetch_gap(int layer, int gap) const;
   int pf_fetch_cap_ = 0;
   std::vector<int16_t> pf_fetch_order_;  // [layer][expert]: the layer's experts by ranking, most routed first
+  void pf_stage_alloc(int c, int cap, size_t blob_bytes);  // the cold-expert stage (ModelOptions::prefill_cold_stage)
   // The same for a call whose rows live on their owner card (prefill.cpp, "rows by owner")
   enum class PfMixer : uint8_t { attention, mlp };
   struct PfShared {  // one chunk buffer on every card: rows of row_bytes each

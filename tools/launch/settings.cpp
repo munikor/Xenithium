@@ -849,6 +849,8 @@ const char *brief_of(std::string_view key) {
        "`96`  enough for 4,096-token chunks (`XEN_PREFILL_CHUNK` 0 / 4096)\n"
        "`160`  for 8,192-token chunks\n"
        "\n"
+       "Worth turning on when many experts are cold and prompts are long (agents, documents): it adds to what `XEN_PREFILL_COLD_STAGE` gives.\n"
+       "\n"
        "Gives: + prompt reading speed on long prompts (32K tokens and more), much more with `XEN_PREFILL_CHUNK=8192` and `160`.\n"
        "Takes: - 3 x this many experts' worth of VRAM per card (160: 480 experts, 0.6 GiB) out of the experts kept in VRAM: - decode speed (most with several streams), - short prompts; 8,192-token chunks take 2.1 GiB more per card on top.\n"
        "Output: identical. Nothing to do on four cards (every expert in VRAM), on one card or with the MoE CPU path."},
@@ -865,12 +867,16 @@ const char *brief_of(std::string_view key) {
        "(benchmarks, fixed-size requests).\n"
        "Output: identical."},
       {"XEN_PREFILL_COLD_STAGE",
-       "qwen38: VRAM for this many expert blobs per card, used to copy cold experts once per long prompt instead of reading them over PCIe again and again.\n"
+       "qwen38: VRAM for this many expert blobs per card, used to copy cold experts once per long prompt instead of reading them over PCIe again and "
+       "again. Taken only when some experts stay in host RAM (nothing on four cards, where every expert fits).\n"
        "\n"
        "`0`  off\n"
+       "`16` / `32` / `64`  less VRAM; long prompts slower when many experts are cold\n"
+       "`128`  enough for 4,096-token chunks\n"
        "\n"
-       "Gives: + prompt reading speed when experts are cold.\n"
-       "Takes: - VRAM for the staged blobs.\n"
+       "Gives: + prompt reading speed when many experts are cold: the more experts live in host RAM, the more `128` gains over `16`-`64`; "
+       "nothing when nearly all fit.\n"
+       "Takes: - this many experts' worth of VRAM per card (`128`: 0.16 GiB on two cards) out of the experts kept in VRAM: a little decode speed.\n"
        "Output: identical."},
       {"XEN_TEMPERATURE",
        "How random the answers of requests without their own `temperature` are. Lower = more focused and repeatable; maths and code often do best low.\n"
@@ -1911,7 +1917,7 @@ std::vector<Spec> schema() {
     auto &s = add("XEN_PREFILL_COLD_STAGE", "Cold-expert staging", pf, Kind::Int);
     s.scope = Scope::Qwen38;
     s.lo = 0;
-    s.choices = {"0", "16", "32", "64"};
+    s.choices = {"0", "16", "32", "64", "128"};
     s.names = {{"0", "off"}};
     s.unit = "blobs";
   }
