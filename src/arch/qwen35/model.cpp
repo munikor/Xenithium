@@ -2730,7 +2730,7 @@ void Model::set_vision(VisionStore *store) {
                                 std::to_string(cards_.size()));
   vis_ = store;
   for (int i = 0; i < 3; ++i) mrope_.sec[i] = cfg_.mrope_section[static_cast<size_t>(i)];
-  if (trained_qsa3_) trained_qsa3_->set_mrope(mrope_.sec[1], mrope_.sec[2]);  // the selector's rope follows the rows' (t, h, w)
+  if (trained_qsa3_) trained_qsa3_->set_mrope(mrope_.axis_mask(1), mrope_.axis_mask(2));  // the selector's rope follows the rows' (t, h, w)
   std::vector<const bf16 *> pools;
   for (size_t c = 0; c < cards_.size(); ++c) {
     pools.push_back(static_cast<const bf16 *>(store->pool(static_cast<int>(c))));

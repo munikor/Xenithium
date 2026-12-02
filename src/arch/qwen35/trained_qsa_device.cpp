@@ -423,16 +423,11 @@ void Device::set_delta(int card,int slot,int delta) {
   if(slot<0 || slot>=p_->slots) throw std::invalid_argument("trained QSA: invalid delta slot");
   p_->fab.compute(card).fill(p_->cards.at(card).delta+slot,int32_t(delta),1);
 }
-void Device::set_mrope(int sec_h,int sec_w) {
-  uint32_t hm=0,wm=0;
-  for(int i=0;i<32;++i) {
-    if(i%3==1 && i<3*sec_h) hm|=1u<<i;
-    else if(i%3==2 && i<3*sec_w) wm|=1u<<i;
-  }
+void Device::set_mrope(uint32_t hmask,uint32_t wmask) {
   for(auto &c:p_->cards) {
     // accept_many's device copy of the records is taken once, at the first batched accept
     if(c.banks_dev) throw std::logic_error("trained QSA: set_mrope after the first batched accept; call it at load");
-    for(auto &l:c.layer) { l.h.hmask=hm; l.h.wmask=wm; }
+    for(auto &l:c.layer) { l.h.hmask=hmask; l.h.wmask=wmask; }
   }
 }
 k::GqaTrainedPrefill Device::prefill_plan(int card,int rows,int slot,int pos,int bank,int fa_rows,bool skip_subtiles) {

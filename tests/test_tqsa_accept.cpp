@@ -19,6 +19,7 @@
 #include "xenithium/arch/qwen35/trained_qsa_accept.hpp"
 #include "xenithium/kernels/attention/gqa.hpp"
 #include "xenithium/kernels/rows.hpp"
+#include "xenithium/model/vision.hpp"
 #include "xenithium/rt/fabric.hpp"
 
 namespace {
@@ -54,14 +55,9 @@ void put(sycl::queue &q, T *p, const std::vector<T> &v) {
 
 // ---- the trained QSA history of one card ----
 constexpr int kSlots = 8, kCap = 2048, kStaged = 64, kPf = 32;
-// M-RoPE: every slot a nonzero delta, and the h / w frequencies Device::set_mrope picks for mrope_section [11, 11, 10]
-constexpr int kMaxDelta = 24, kSecH = 11, kSecW = 10;
-constexpr uint32_t mrope_mask(int sec, int phase) {  // set_mrope's loop: frequency i % 3 == phase below 3 * sec
-  uint32_t m = 0;
-  for (int i = 0; i < 32; ++i)
-    if (i % 3 == phase && i < 3 * sec) m |= 1u << i;
-  return m;
-}
+// M-RoPE: every slot a nonzero delta, and the h / w frequencies of mrope_section [11, 11, 10] (the 27B's config)
+constexpr int kMaxDelta = 24;
+const xenithium::model::Mrope kMrope{{11, 11, 10}};
 struct Banks {
   std::vector<td::History> h;  // host records (device pointers)
   td::History *table = nullptr;
@@ -102,8 +98,8 @@ Banks make_banks(sycl::queue &q, int L, const BankCfg &cfg, uint32_t seed) {
     h.cap = kCap;
     h.delta = delta;
     h.open = b.open;
-    h.hmask = mrope_mask(kSecH, 1);
-    h.wmask = mrope_mask(kSecW, 2);
+    h.hmask = kMrope.axis_mask(1);
+    h.wmask = kMrope.axis_mask(2);
     h.tail = fl(size_t(kSlots) * 4 * dim);
     h.staged = fl(size_t(kStaged) * dim);
     h.closed = fl(size_t(kStaged) * dim);
