@@ -33,6 +33,7 @@
 
 #include "xenithium/server/responses.hpp"
 #include "xenithium/text/json_constraint.hpp"
+#include "xenithium/util/env.hpp"
 #include "xenithium/util/host_mem.hpp"
 #include "xenithium/util/json.hpp"
 
@@ -2036,10 +2037,7 @@ struct Server::Impl final : core::EventSink {
   // meant a call the parser did not return (tool markup in the text, or an answer that ends on ':' at a stop), with
   // the tail of the raw generated text; and one line when a call was recovered from a malformed form.
   static bool tool_parse_log_on() {
-    static const bool on = [] {
-      const char* v = std::getenv("XEN_TOOL_PARSE_LOG");
-      return v && *v && std::strcmp(v, "0") != 0;
-    }();
+    static const bool on = util::env_flag("XEN_TOOL_PARSE_LOG");
     return on;
   }
 
