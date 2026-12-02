@@ -201,7 +201,8 @@ struct ModelOptions {
   int64_t kv_pool_tokens = 0;
   const l0::Loader *loader = nullptr;
   // VRAM each card allocates after the model (--vision 1: the tower and its image rows, serve::VisionPlan::bytes): the
-  // load's KV checks keep it free too, so a pool that fits only until the tower loads is refused at the load
+  // load's KV checks keep it free too, so a pool that fits only until the tower loads is refused at the load. One entry
+  // per card of the fabric, or none.
   std::vector<size_t> later_bytes;
   bool kv_pool_scramble = false;  // pages handed out in a fixed shuffled order (a check: results must not depend on it)
   // KV lending. The shared pool's pages no sequence holds keep the oneDNN layouts of the wide prefill matrices
@@ -865,7 +866,7 @@ class Model {
   size_t kv_page_bytes(int c) const;
   size_t ring_bytes_of(int c) const;
   double vram_free_gib();                  // the tighter card's free VRAM (sysman; -1 without ModelOptions::loader)
-  size_t later_bytes_of(int c) const { return static_cast<size_t>(c) < opt_.later_bytes.size() ? opt_.later_bytes[static_cast<size_t>(c)] : 0; }
+  size_t later_bytes_of(int c) const { return opt_.later_bytes.empty() ? 0 : opt_.later_bytes[static_cast<size_t>(c)]; }  // (sized per card: ctor)
   std::vector<std::vector<void *>> kv_mem_;  // [card] the KV buffers (freed by kv_release)
   // KV lending (ModelOptions::kv_lend)
   struct LendMat {

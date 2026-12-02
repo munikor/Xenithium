@@ -177,6 +177,10 @@ Model::Model(Fabric &fab, const std::string &dir, const ModelOptions &opt) : fab
   if (flint) flint_options(opt_);
   const int C = static_cast<int>(fab.size());
   if (C < 1 || C > 2) throw std::runtime_error("qwen35 model: runs on one card (TP1) or two (TP2)");
+  // every card's share, or none: a card past the list would keep no room for the tower and pass the KV checks
+  if (!opt.later_bytes.empty() && opt.later_bytes.size() != fab.size())
+    throw std::invalid_argument("qwen35 model: later_bytes names " + std::to_string(opt.later_bytes.size()) + " cards, the model runs on " + std::to_string(C) +
+                                " (serve::vision_plan for the fabric's cards)");
   cap_ = (std::max<int64_t>(opt.context, 64) + 63) / 64 * 64;
   if (cap_ > k::kQsaMaxTokens) throw std::runtime_error("qwen35 model: context above the attention kernels' 1,048,576 tokens");
   // 16-row steps for qwen35; llama / flint keep 8 (zero-point / affine W4, the flint MoE). 32-row steps on request
