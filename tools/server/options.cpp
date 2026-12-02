@@ -72,7 +72,7 @@
 //   the wide prefill matrices' oneDNN layouts instead (no repack per call, given back the same way); there
 //   --kv-lend-keep applies, the three below do not.
 // --kv-lend-keep N [32768] KV tokens kept free below the lent pages (one eviction per N tokens of growth)
-// --kv-lend-park-s S [300] a parked prefix (prefix cache) holding pages above the keep is dropped after S seconds
+// --kv-lend-park-s S [3600] a parked prefix (prefix cache) holding pages above the keep is dropped after S seconds
 //   parked, so its pages are lent to experts again while idle (0 = never)
 // --kv-lend-pressure kv|lru|idle [kv] when a request's KV would give lent experts back: kv = it does (parked prefixes
 //   stay); lru = parked prefixes above the keep are dropped first, least recently used first; idle = only those parked

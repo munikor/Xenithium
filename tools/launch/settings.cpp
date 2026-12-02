@@ -817,7 +817,11 @@ const char *brief_of(std::string_view key) {
        "`0`  keep it until the memory is needed\n"
        "\n"
        "Gives: + hot experts (speed) for the requests that come next.\n"
-       "Takes: - that conversation's cache: its next turn reads its whole prompt again."},
+       "Takes: - that conversation's cache: its next turn reads its whole prompt again. That is a cold re-read, far slower "
+       "than a cache hit, so the first turn after a long pause is slow to its first token.\n"
+       "\n"
+       "Note: the default (3600 s) keeps a cached conversation through a normal pause between prompts. For an interactive "
+       "server set it higher, or `0` to keep every cached conversation until the memory is actually needed."},
       {"XEN_KV_LEND_PRESSURE",
        "qwen38 with KV lending: what gives way when a conversation grows into the lent experts.\n"
        "\n"
