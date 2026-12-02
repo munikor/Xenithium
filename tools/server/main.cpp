@@ -34,6 +34,7 @@
 #include "xenithium/server/server.hpp"
 #include "xenithium/text/chat.hpp"
 #include "xenithium/text/tokenizer.hpp"
+#include "xenithium/util/env.hpp"
 #include "xenithium/util/host_mem.hpp"
 #include "xenithium/util/json.hpp"
 #include "xenithium/util/tls.hpp"
@@ -176,6 +177,10 @@ core::BatchConfig batch_config(const serve::Options &o, const core::ModelInfo &i
   bc.prefix_cache = o.prefix_cache != 0;  // (a model without snapshots runs without it)
   bc.prefix_mark_min = o.prefix_mark_min;
   bc.prefix_live = o.prefix_live != 0;
+  // the snapshot policy switches (core::BatchConfig::prefix_mark_last ...; unset = off, today's policy)
+  bc.prefix_mark_last = xenithium::util::env_flag("XEN_PC_MARK_LAST");
+  bc.prefix_slot_reserve = xenithium::util::env_flag("XEN_PC_SLOT_RESERVE");
+  bc.prefix_fork_unshared = xenithium::util::env_flag("XEN_PC_FORK_UNSHARED");
   bc.lend_park_s = o.kv_lend_park_s;  // KV lending vs the prefix cache (qwen38; other archs report no lent pages)
   bc.lend_pressure = o.kv_lend_pressure;
   bc.lend_grace_s = o.kv_lend_grace_s;

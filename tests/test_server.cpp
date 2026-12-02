@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include <numeric>
 #include <set>
 #include <span>
 #include <string>
@@ -611,6 +612,13 @@ class FakeModel final : public core::StepModel {
   void snap_fork(int dst, int src, int id) override {
     const FSnap &f = fsnaps.at(static_cast<size_t>(id));
     held_pages_.resize(hist_.size(), 0);
+    shared_pages_.resize(hist_.size(), 0);
+    if (fork_shares && pool_pages > 0) {  // the pages below the snapshot become the source's (counted once)
+      const int n = static_cast<int>(f.hist.size() / kPage);
+      int &h = held_pages_[static_cast<size_t>(dst)];
+      if (n > h) shared_pages_[static_cast<size_t>(dst)] = n - h, h = n;
+      ++shared_forks;
+    }
     const bool dst_pages = pool_pages <= 0 || static_cast<size_t>(held_pages_[static_cast<size_t>(dst)]) * kPage >= f.hist.size();
     if (!f.used || f.slot != src || dst == src || !rows_match(src, f.hist) || !dst_pages) ++errors, ++snap_errors;
     if (!tier_limits.empty() && tier_of(dst) != f.tier) ++errors, ++tier_misses;  // the engine set dst's tier at begin
@@ -636,6 +644,8 @@ class FakeModel final : public core::StepModel {
     held_pages_.resize(hist_.size(), 0);
     int &h = held_pages_.at(static_cast<size_t>(s));
     h = std::min(h, static_cast<int>((tokens + kPage - 1) / kPage));
+    shared_pages_.resize(hist_.size(), 0);
+    shared_pages_[static_cast<size_t>(s)] = std::min(shared_pages_[static_cast<size_t>(s)], h);
   }
   int64_t kv_held_tokens(int s) const override {
     return pool_pages <= 0 || static_cast<size_t>(s) >= held_pages_.size() ? 0 : static_cast<int64_t>(held_pages_[static_cast<size_t>(s)]) * kPage;
@@ -678,9 +688,16 @@ class FakeModel final : public core::StepModel {
   static constexpr int kPage = 8;
   int pool_pages = 0;
   int64_t kv_pool_tokens() const override { return static_cast<int64_t>(pool_pages) * kPage; }
+  // StepModel:kv_fork_shares: a fork maps dst's pages below the snapshot onto the source's (shared_pages_: those
+  // dst holds without taking them from the pool)
+  bool fork_shares = false;
+  int shared_forks = 0;
+  std::vector<int> shared_pages_;
+  bool kv_fork_shares() const override { return fork_shares; }
   int64_t kv_free_tokens() const override {
     int held = 0;
     for (int h : held_pages_) held += h;
+    for (int h : shared_pages_) held -= h;
     return static_cast<int64_t>(pool_pages - held) * kPage;
   }
   bool kv_reserve(int s, int64_t tokens) override {
@@ -699,6 +716,8 @@ class FakeModel final : public core::StepModel {
     if (pool_pages <= 0) return;
     held_pages_.resize(hist_.size(), 0);
     held_pages_.at(static_cast<size_t>(s)) = 0;
+    shared_pages_.resize(hist_.size(), 0);
+    shared_pages_[static_cast<size_t>(s)] = 0;
   }
   int max_held = 0, kv_misses = 0;
   // KV lending (qwen38-like): lend_keep > 0 = a slot holding more than lend_keep tokens keeps lent experts
@@ -4334,13 +4353,21 @@ struct PcRun {
   uint64_t cached_sum = 0;
 };
 
-PcRun pc_run(bool cache, int slots, int pool_pages, int depth, int snap_cap, bool sampled, int turns = 6, int extra = 0, int sessions = 3, int align = 1, bool live = false) {
+// the snapshot policy switches of a run (BatchConfig::prefix_mark_last ...)
+struct PcPolicy {
+  bool last = false, reserve = false;
+  bool fork = false;  // prefix_fork_unshared, on a fake whose forks share the pages below the snapshot
+};
+
+PcRun pc_run(bool cache, int slots, int pool_pages, int depth, int snap_cap, bool sampled, int turns = 6, int extra = 0, int sessions = 3, int align = 1, bool live = false,
+             const PcPolicy &pol = {}) {
   PcRun res;
   FakeModel fm(slots, 1024, 16, kVocab);
   fm.align = align;
   fm.pool_pages = pool_pages;
   fm.depth = depth;
   fm.snap_cap = snap_cap;
+  fm.fork_shares = pol.fork;
   core::BatchConfig bc;
   bc.eos_ids = {0};
   bc.log_interval_s = 0;
@@ -4348,6 +4375,9 @@ PcRun pc_run(bool cache, int slots, int pool_pages, int depth, int snap_cap, boo
   bc.prefix_min_tokens = 16;
   bc.prefix_mark_min = 16;
   bc.prefix_live = live;
+  bc.prefix_fork_unshared = pol.fork;
+  bc.prefix_mark_last = pol.last;
+  bc.prefix_slot_reserve = pol.reserve;
   core::BatchEngine e(fm, bc);
   Collect c;
   e.start(&c);
@@ -4437,8 +4467,17 @@ void test_prefix_cache() {
     bool preempts = false;
     int align = 1;  // the model's snap_align
     bool live = false;  // BatchConfig:prefix_live
+    PcPolicy pol = {};
   };
   const Case cases[] = {
+      // the snapshot policy switches (snapshots at multiples of 8 with 16-row calls: an engine with snap_align ==
+      // prefill_chunk and calls sized to a stall budget is not modelled here, see test_prefix_policy)
+      {"3 slots, store of 4, multiples of 8, mark at the last call start + slot reserve", 3, 0, 0, 4, false, 6, 0, false, 8, false, {true, true}},
+      {"3 slots, store of 4, multiples of 8, policy, drafter", 3, 0, 3, 4, false, 6, 0, false, 8, false, {true, true}},
+      {"4 slots, store of 3, slot reserve", 4, 0, 0, 3, false, 6, 0, false, 1, false, {false, true}},
+      {"3 slots, tight pool, forks reserve unshared pages", 3, 64, 0, 64, false, 6, 0, false, 8, false, {false, false, true}},
+      {"3 slots, tight pool, forks reserve unshared pages, drafter", 3, 64, 3, 64, false, 6, 0, false, 8, false, {false, false, true}},
+      {"3 slots, long outputs on a tight pool, forks reserve unshared pages, all switches", 3, 100, 0, 6, false, 3, 150, true, 8, false, {true, true, true}},
       {"2 slots, fixed KV, plain", 2, 0, 0, 64, false},
       {"2 slots, fixed KV, plain, live resumes", 2, 0, 0, 64, false, 6, 0, false, 1, true},
       {"2 slots, fixed KV, drafter", 2, 0, 3, 64, false},
@@ -4458,13 +4497,14 @@ void test_prefix_cache() {
   for (const Case &k : cases) {
     const std::string tag = std::string("prefix cache (") + k.name + "): ";
     const PcRun ref = pc_run(false, k.slots, k.pool_pages, k.depth, k.snap_cap, k.sampled, k.turns, k.extra, 3, k.align, k.live);
-    const PcRun got = pc_run(true, k.slots, k.pool_pages, k.depth, k.snap_cap, k.sampled, k.turns, k.extra, 3, k.align, k.live);
+    const PcRun got = pc_run(true, k.slots, k.pool_pages, k.depth, k.snap_cap, k.sampled, k.turns, k.extra, 3, k.align, k.live, k.pol);
     const size_t n = 3 * static_cast<size_t>(k.turns);
     expect(ref.ok && got.ok && ref.toks.size() == n && got.toks.size() == n, tag + "every turn of every session ends");
     if (k.preempts) expect(got.st.preemptions > 0, tag + "the pool preempted running requests (" + std::to_string(got.st.preemptions) + ")");
     expect(got.toks == ref.toks, tag + "every output == the engine without the cache");
     expect(ref.errors == 0 && got.errors == 0, tag + "no model misuse (" + std::to_string(got.snap_errors) + " snapshot, " +
-                                                    std::to_string(got.strict_errors) + " drafter-row errors)");
+                                                    std::to_string(got.strict_errors) + " drafter-row errors; " + std::to_string(got.errors) + " in all, " +
+                                                    std::to_string(ref.errors) + " without the cache)");
     expect(got.st.prefix_hits > 0 && got.st.prefix_hits < got.st.prefix_queries && ref.st.prefix_hits == 0,
            tag + std::to_string(got.st.prefix_hits) + " of " + std::to_string(got.st.prefix_queries) + " prompt tokens from the cache (" +
                std::to_string(got.resumes) + " live, " + std::to_string(got.restores) + " restores, " + std::to_string(got.forks) + " forks, " +
@@ -4775,6 +4815,118 @@ void test_prefix_cache() {
   }
 }
 
+// The snapshot policy switches on an interleaved multi-slot chat trace with snap_align == prefill_chunk (16 here; the
+// served 27B with library GEMMs: 2,048) and a store smaller than the slots' turns need. Sessions share no prefix and run
+// one request at a time in a fixed order, so every turn's continuation point is deterministic: it is compared with the
+// furthest one its own never-evicted history offers - aligned: the largest multiple of the chunk at or below the
+// previous prompt's end that the prompt may continue from (pc_find's rule).
+struct PolRun {
+  std::vector<int64_t> hit, ideal_al;  // per continuing turn
+  std::map<uint64_t, std::vector<int32_t>> toks;
+  int errors = 0, restores = 0;
+  bool ok = true;
+};
+
+PolRun pol_run(bool cache, const PcPolicy &pol, int snap_cap, int depth) {
+  constexpr int kSessions = 3, kTurns = 7, kChunk = 16;
+  PolRun res;
+  FakeModel fm(kSessions, 1024, kChunk, kVocab);
+  fm.align = kChunk;
+  fm.depth = depth;
+  fm.snap_cap = snap_cap;
+  core::BatchConfig bc;
+  bc.eos_ids = {0};
+  bc.log_interval_s = 0;
+  bc.prefix_cache = cache;
+  bc.prefix_min_tokens = 16;
+  bc.prefix_mark_min = 16;
+  bc.prefix_share = false;  // one request at a time anyway
+  bc.prefix_mark_last = pol.last;
+  bc.prefix_slot_reserve = pol.reserve;
+  core::BatchEngine e(fm, bc);
+  Collect c;
+  e.start(&c);
+  const std::vector<int32_t> gen{5, 6};  // the "generation prompt" every prompt ends with (its start = the mark)
+  std::vector<std::vector<int32_t>> prompt(kSessions);
+  for (int s = 0; s < kSessions; ++s) {
+    prompt[static_cast<size_t>(s)] = prompt_of(300 + 7 * s, 37 + 13 * s);
+    prompt[static_cast<size_t>(s)].insert(prompt[static_cast<size_t>(s)].end(), gen.begin(), gen.end());
+  }
+  std::vector<std::vector<int32_t>> prev(kSessions), prev_out(kSessions);
+  uint64_t id = 0;
+  for (int t = 0; t < kTurns && res.ok; ++t)
+    for (int s = 0; s < kSessions && res.ok; ++s) {
+      auto &P = prompt[static_cast<size_t>(s)];
+      const int64_t TN = static_cast<int64_t>(P.size());
+      if (t > 0) {  // the continuation points this turn could have, from the session's own history
+        const auto &Pp = prev[static_cast<size_t>(s)];
+        std::vector<int32_t> h = Pp;
+        h.insert(h.end(), prev_out[static_cast<size_t>(s)].begin(), prev_out[static_cast<size_t>(s)].end());
+        int64_t L = 0;
+        while (L < TN && L < static_cast<int64_t>(h.size()) && P[static_cast<size_t>(L)] == h[static_cast<size_t>(L)]) ++L;
+        const int64_t lim = std::min({depth > 0 ? L - 1 : L, TN - 1, static_cast<int64_t>(Pp.size())});
+        int64_t al = lim / kChunk * kChunk;
+        while (al >= 16 && !(TN - al >= kChunk || al == (TN - 1) / kChunk * kChunk)) al -= kChunk;
+        res.ideal_al.push_back(std::max<int64_t>(al, 0));
+      }
+      core::SamplingParams p;
+      p.temperature = 0;
+      p.ignore_eos = true;
+      p.max_tokens = 4 + (s + t) % 3;
+      p.prefix_mark = static_cast<int32_t>(TN - static_cast<int64_t>(gen.size()));
+      const uint64_t hits0 = e.stats().prefix_hits;
+      e.submit(++id, P, p);
+      if (!c.wait(id, 30)) {
+        res.ok = false;
+        break;
+      }
+      if (t > 0) res.hit.push_back(static_cast<int64_t>(e.stats().prefix_hits - hits0));
+      std::vector<int32_t> out;
+      {
+        std::lock_guard<std::mutex> lk(c.mu);
+        out = c.toks[id];
+      }
+      // the next turn as a chat template renders it: the prompt (with its generation prompt), the reply rendered back
+      // (other tokens than the generated ones: its reasoning dropped), new text, the generation prompt again
+      prev[static_cast<size_t>(s)] = P;
+      prev_out[static_cast<size_t>(s)] = out;
+      const auto reply = prompt_of(500 + 13 * s + t, 5);
+      const auto add = prompt_of(900 + 17 * s + 3 * t, 20 + 9 * ((s + t) % 3));
+      P.insert(P.end(), reply.begin(), reply.end());
+      P.insert(P.end(), add.begin(), add.end());
+      P.insert(P.end(), gen.begin(), gen.end());
+    }
+  e.stop();
+  res.toks = c.toks;
+  res.errors = fm.errors;
+  res.restores = fm.restores;
+  return res;
+}
+
+void test_prefix_policy() {
+  auto list = [](const std::vector<int64_t> &v) {
+    std::string s;
+    for (int64_t x : v) s += (s.empty() ? "" : " ") + std::to_string(x);
+    return s;
+  };
+  auto sum = [](const std::vector<int64_t> &v) { return std::accumulate(v.begin(), v.end(), int64_t{0}); };
+  for (const int depth : {0, 3}) {
+    const std::string tag = std::string("prefix policy") + (depth ? " (drafter)" : "") + ": ";
+    const PolRun ref = pol_run(false, {}, 4, depth);
+    const PolRun off = pol_run(true, {}, 4, depth);
+    const PolRun last = pol_run(true, {true, false}, 4, depth);
+    const PolRun on = pol_run(true, {true, true}, 4, depth);
+    for (const PolRun *r : {&ref, &off, &last, &on})
+      expect(r->ok && r->errors == 0 && r->toks == ref.toks && r->toks.size() == 21, tag + "every reply == the engine without the cache, no model misuse");
+    std::printf("%sideal aligned %s (sum %lld)\n  off %s (sum %lld)\n  mark at the last call start %s (sum %lld)\n  + slot reserve %s (sum %lld)\n",
+                tag.c_str(), list(on.ideal_al).c_str(), static_cast<long long>(sum(on.ideal_al)), list(off.hit).c_str(), static_cast<long long>(sum(off.hit)),
+                list(last.hit).c_str(), static_cast<long long>(sum(last.hit)), list(on.hit).c_str(), static_cast<long long>(sum(on.hit)));
+    expect(sum(off.hit) < sum(off.ideal_al), tag + "today's policy re-prefills tokens a never-evicted history holds (" + std::to_string(sum(off.hit)) + " of " +
+                                                  std::to_string(sum(off.ideal_al)) + " continued)");
+    expect(on.hit == on.ideal_al, tag + "mark at the last call start + slot reserve: every turn continues from its furthest aligned snapshot");
+  }
+}
+
 // The prefill cost fit (BatchEngine:record_prefill): one call far over its prediction (a first use) stays out of the fit,
 // so the prompts after it are not cut into many more parts than their cost asks for.
 void test_prefill_fit() {
@@ -4842,6 +4994,7 @@ int main() {
   test_kv_lend_park();
   test_yarn_tiers();
   test_prefix_cache();
+  test_prefix_policy();
   test_prefill_fit();
   test_warm_up();
   test_constraint(dir);
