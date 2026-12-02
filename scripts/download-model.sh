@@ -51,7 +51,7 @@ if command -v hf >/dev/null 2>&1; then
 elif command -v huggingface-cli >/dev/null 2>&1; then
   huggingface-cli download "$repo" --local-dir "$dest"
 else
-  echo "download-model: neither `hf` nor `huggingface-cli` found; using git clone"
+  echo 'download-model: neither hf nor huggingface-cli found; using git clone'
   # a public repo; a gated one will refuse without a token in the URL / a credential helper
   git clone --depth 1 "https://huggingface.co/$repo" "$dest"
   # git clone leaves a .git; the checkpoint is the working tree, drop it
