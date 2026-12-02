@@ -2009,6 +2009,14 @@ void Model::accept_tree(const int *path, int n) {
 // The accept of a step whose segments may be trees. Each tree segment's walked rows become its positions p0 .. p0 + n
 // - 1 (their K / V moved there; the GDN commits along the path at the next step), and the step's rows are re-laid per
 // segment in path order (row r0 + i = r0 + path[i], rows past n repeat the last) for draft_batch.
+// XEN_ACCEPT_BATCH=1 (default off): the accept's per-segment launches as one per card: the trained QSA
+// accept (Device::accept_many), a tree's K / V moves (gqa_kv_move_many), the closed pages' bounds (gqa_bounds_pages).
+// The same state (tests/test_tqsa_accept.cpp).
+static bool accept_batched() {
+  static const bool on = [] { const char *e = std::getenv("XEN_ACCEPT_BATCH"); return e && e[0] == '1'; }();
+  return on;
+}
+
 void Model::accept_batch(const std::vector<int> &n, const std::vector<const int *> &paths) {
   const std::vector<int64_t> pos_before = step_positions();
   accept_paths(n, paths);
@@ -2062,14 +2070,28 @@ void Model::accept_paths(const std::vector<int> &n, const std::vector<const int 
     const std::vector<k::GqaCache> &cs = attn.caches;
     if (!cs.empty()) {
       const k::GqaShape ash = attn_.shape_of(static_cast<int>(c), attn.layer0);
-      for (size_t i = 0; i < ns; ++i) {
-        if (!paths[i] || seqs_[static_cast<size_t>(batch_slots_[i])].path == 0) continue;
-        k::GqaMove mv;
-        for (int x = 0; x < n[i]; ++x) mv.from[x] = paths[i][x], mv.to[x] = x;
-        mv.n = n[i];
-        for (size_t j = 0; j < cs.size(); j += k::kGqaMoveCaches)
-          k::gqa_kv_move(q, ash, cs.data() + j, static_cast<int>(std::min<size_t>(k::kGqaMoveCaches, cs.size() - j)), batch_slots_[i], static_cast<int>(p0[i]), mv);
-      }
+      if (accept_batched()) {  // XEN_ACCEPT_BATCH: every segment's moves in one launch per 16 caches
+        std::vector<k::GqaMoveSeg> ms;
+        for (size_t i = 0; i < ns; ++i) {
+          if (!paths[i] || seqs_[static_cast<size_t>(batch_slots_[i])].path == 0) continue;
+          k::GqaMoveSeg m{batch_slots_[i], static_cast<int>(p0[i]), k::GqaMove{}};
+          for (int x = 0; x < n[i]; ++x) m.mv.from[x] = paths[i][x], m.mv.to[x] = x;
+          m.mv.n = n[i];
+          ms.push_back(m);
+        }
+        for (size_t i0 = 0; i0 < ms.size(); i0 += k::kGqaMoveSegs)
+          for (size_t j = 0; j < cs.size(); j += k::kGqaMoveCaches)
+            k::gqa_kv_move_many(q, ash, cs.data() + j, static_cast<int>(std::min<size_t>(k::kGqaMoveCaches, cs.size() - j)), ms.data() + i0,
+                                static_cast<int>(std::min<size_t>(k::kGqaMoveSegs, ms.size() - i0)));
+      } else
+        for (size_t i = 0; i < ns; ++i) {
+          if (!paths[i] || seqs_[static_cast<size_t>(batch_slots_[i])].path == 0) continue;
+          k::GqaMove mv;
+          for (int x = 0; x < n[i]; ++x) mv.from[x] = paths[i][x], mv.to[x] = x;
+          mv.n = n[i];
+          for (size_t j = 0; j < cs.size(); j += k::kGqaMoveCaches)
+            k::gqa_kv_move(q, ash, cs.data() + j, static_cast<int>(std::min<size_t>(k::kGqaMoveCaches, cs.size() - j)), batch_slots_[i], static_cast<int>(p0[i]), mv);
+        }
     }
     // the head's rows (MTP's pass 1 reads them) in path order
     bf16 *xn = head_->card(static_cast<int>(c)).xn;
@@ -2327,6 +2349,25 @@ int64_t Model::page_bound_errors(int slot, std::span<const int> pages) {
 void Model::close_pages(std::span<const int64_t> pos_before) {
   if (!opt_.page_bounds()) return;  // the caches keep no bounds
   save_seq();
+  if (accept_batched()) {  // XEN_ACCEPT_BATCH: every closed page of the step in one launch per card and 16 caches
+    std::vector<int32_t> sl, pg;
+    for (size_t i = 0; i < batch_slots_.size() && i < pos_before.size(); ++i) {
+      const int64_t page = pos_before[i] / k::kQsaPage;
+      if (seqs_[static_cast<size_t>(batch_slots_[i])].pos / k::kQsaPage == page) continue;
+      sl.push_back(batch_slots_[i]), pg.push_back(static_cast<int32_t>(page));
+    }
+    if (sl.empty()) return;
+    for (size_t c = 0; c < cards_.size(); ++c) {
+      const AttnCaches attn = attn_caches(c);
+      if (attn.caches.empty()) continue;
+      const k::GqaShape shape = attn_.shape_of(static_cast<int>(c), attn.layer0);
+      for (size_t i0 = 0; i0 < sl.size(); i0 += k::kGqaMoveSegs)
+        for (size_t j = 0; j < attn.caches.size(); j += k::kGqaMoveCaches)
+          k::gqa_bounds_pages(fab_.compute(c), shape, attn.caches.data() + j, static_cast<int>(std::min<size_t>(k::kGqaMoveCaches, attn.caches.size() - j)),
+                              sl.data() + i0, pg.data() + i0, static_cast<int>(std::min<size_t>(k::kGqaMoveSegs, sl.size() - i0)));
+    }
+    return;
+  }
   for (size_t i = 0; i < batch_slots_.size() && i < pos_before.size(); ++i) {
     const int slot = batch_slots_[i];
     const int64_t page = pos_before[i] / k::kQsaPage;
@@ -2350,14 +2391,16 @@ void Model::accept_counts(const std::vector<int> &n, const std::vector<const int
     if (sq.pending_accept != 0 || n[i] < 1 || n[i] > sq.last_rows) throw std::logic_error("qwen35 model: accept 1..rows once per step");
   }
   int trained_row0=0;
+  std::vector<trained_qsa::detail::AcceptSeg> qsa_segs;  // XEN_ACCEPT_BATCH: the step's trained QSA accepts, one call
   for (size_t i = 0; i < n.size(); ++i) {
     Seq &sq = seqs_[static_cast<size_t>(batch_slots_[i])];
     if (trained_qsa3_) {
       auto &covered=qsa_covered_[batch_slots_[i]];
       if(covered==sq.pos && (qsa_stage_rows_&(uint32_t(1)<<trained_row0))) {
         const int *path=paths?(*paths)[i]:nullptr;
-        trained_qsa3_->accept(batch_slots_[i],static_cast<int>(sq.pos),trained_row0,n[i],last_tree_,
-                              path?k::tree_path_word(path,n[i]):0);
+        const uint64_t word=path?k::tree_path_word(path,n[i]):uint64_t(0);
+        if(accept_batched()) qsa_segs.push_back({batch_slots_[i],static_cast<int>(sq.pos),trained_row0,n[i],word});
+        else trained_qsa3_->accept(batch_slots_[i],static_cast<int>(sq.pos),trained_row0,n[i],last_tree_,word);
         covered+=n[i];
       } else covered=-1;
     }
@@ -2365,6 +2408,7 @@ void Model::accept_counts(const std::vector<int> &n, const std::vector<const int
     sq.pending_accept = n[i];
     sq.pos += n[i];
   }
+  if(!qsa_segs.empty()) trained_qsa3_->accept_many(qsa_segs.data(),static_cast<int>(qsa_segs.size()),last_tree_);
   load_seq();
 }
 
