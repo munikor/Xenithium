@@ -60,7 +60,7 @@ struct Options {
   int prefill_fetch = 0;        // qwen38 (two cards)
   std::string kv_lend = "on";  // qwen38: the KV pool's free pages hold cold experts (on|off)
   int64_t kv_lend_keep = 32768;  // qwen38: KV tokens kept free below the lent pages
-  double kv_lend_park_s = 300;  // qwen38: a parked prefix above the keep is dropped after this long (0 = never)
+  double kv_lend_park_s = 3600;  // qwen38: a parked prefix above the keep is dropped after this long (0 = never)
   std::string kv_lend_pressure = "kv";  // qwen38: kv | lru | idle (core:BatchConfig:lend_pressure)
   double kv_lend_grace_s = 60;  // qwen38: with idle, parked at least this long
   std::string expert_exchange = "on";  // qwen38: the hot experts follow the decode traffic while serving (on|off)

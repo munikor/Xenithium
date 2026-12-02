@@ -1881,7 +1881,7 @@ std::vector<Spec> schema() {
     s.scope = Scope::Qwen38;
     s.lo = 0;
     s.hi = 86400;
-    s.choices = {"0", "60", "300", "900"};
+    s.choices = {"0", "60", "300", "900", "3600"};
     s.names = {{"0", "never"}};
     s.unit = "s";
   }
