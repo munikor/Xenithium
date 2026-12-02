@@ -26,6 +26,8 @@ class Device {
   // at load, refused after the first batched accept)
   void set_rows_thw(int card, const int32_t *thw, int rows);
   void set_delta(int card, int slot, int delta);
+  // the slot's open-block entry cleared on every card (a sequence starting at position 0 or an aligned snapshot)
+  void clear_open(int slot);
   void set_mrope(uint32_t hmask, uint32_t wmask);
   void stage(int card, const kernels::gqa_bf16 *x, int rows, int kv_heads, kernels::GqaStep &step, int bank_layer = 0, int model_layer = -1,
              uint32_t track=~uint32_t(0),bool sparse=true,uint32_t dense_rows=0);

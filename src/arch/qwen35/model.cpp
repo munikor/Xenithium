@@ -1488,7 +1488,8 @@ void Model::snap_restore(int slot, int id) {
     const bool retained=qsa_resident_snapshots() && r.qsa_owner==slot && r.pos>0 &&
         r.pos%k::kQsaPage==0 && qsa_rope_ok(r.rope_delta);
     qsa_invalidate_snapshots(slot,retained || qsa_resident_keep()?r.pos:-1);
-    qsa_covered_[slot]=retained?r.pos:-1;
+    if(retained) qsa_track_from(slot,r.pos);
+    else qsa_covered_[slot]=-1;
     if(qsa_resident_snapshots())
       std::fprintf(stderr,"QSA_RESIDENT_RESTORE id=%d slot=%d pos=%lld retained=%d\n",id,slot,static_cast<long long>(r.pos),int(retained));
   }
@@ -1591,7 +1592,7 @@ void Model::snap_fork(int dst, int src, int id) {
     // Native prefix matching and the ordinary target KV fork succeeded. Only
     // then publish copied, immutable, completed-summary groups at dst.
     const auto bytes=trained_qsa3_->copy_aligned_prefix(dst,src,static_cast<int>(snap.pos));
-    qsa_covered_[dst]=snap.pos;
+    qsa_track_from(dst,snap.pos);
     std::fprintf(stderr,"QSA_RESIDENT_FORK id=%d src=%d dst=%d pos=%lld bytes_per_rank=%zu\n",id,src,dst,
       static_cast<long long>(snap.pos),bytes);
   }
@@ -1636,7 +1637,8 @@ void Model::note_prompt(int slot,int64_t total,int64_t restored) {
   const bool fresh=restored==0 && position(slot)==0 && (total>kTrainedQsaShort || (qsa_track_short() && total>0));
   const bool retained=qsa_resident_snapshots() && restored>0 && restored%k::kQsaPage==0 &&
       restored==position(slot) && qsa_covered_.at(slot)==restored;
-  qsa_covered_.at(slot)=fresh?0:retained?restored:-1;
+  if(fresh) qsa_track_from(slot,0);
+  else if(!retained) qsa_covered_.at(slot)=-1;  // (retained: the restore or fork set it to restored)
   static const bool log=util::env_flag("XEN_QSA_TRIAL_ROUTE_LOG");
   if(log) std::fprintf(stderr,"QSA_TRIAL_PROMPT slot=%d tokens=%lld restored=%lld tracking=%d\n",slot,
                        static_cast<long long>(total),static_cast<long long>(restored),int(fresh || retained));
@@ -2720,6 +2722,14 @@ void Model::qsa_sync_delta(int slot, int64_t delta) {
   if (held == d) return;
   for (size_t c = 0; c < cards_.size(); ++c) trained_qsa3_->set_delta(static_cast<int>(c), slot, d);
   held = d;
+}
+
+void Model::qsa_track_from(int slot, int64_t pos) {
+  if (pos % k::kQsaPage != 0) throw std::logic_error("qwen35 model: selector coverage starts at position 0 or an aligned snapshot");
+  qsa_covered_[static_cast<size_t>(slot)] = pos;
+  // No 4-row block is open at an aligned position, but the slot's open-block entry may still name one of its previous
+  // sequence, at a position this sequence reaches with another (t, h, w) once images moved the deltas apart.
+  trained_qsa3_->clear_open(slot);
 }
 
 void Model::set_vision(VisionStore *store) {
