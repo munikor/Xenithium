@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -623,14 +624,11 @@ Model::Model(Fabric &fab, const std::string &dir, const ModelOptions &opt) : fab
         const double later = static_cast<double>(later_bytes_of(c)), room_c = room - later;
         if (static_cast<double>(pool) * page + rings <= room_c) continue;
         const int64_t fit_ctx = room_c > rings ? static_cast<int64_t>((room_c - rings) / page) * k::kQsaPage : 0;
-        char m[480];
-        std::snprintf(m, sizeof m,
-                      "qwen35 model: the KV of %lld tokens needs %.2f GiB per card, %.2f GiB of VRAM is free (%.1f kept for the runtime, %.2f for "
-                      "the vision tower loaded after the model): a max context of at most %lld tokens fits one request here (lower --context / "
-                      "XEN_CONTEXT%s)",
-                      static_cast<long long>(pool * k::kQsaPage), (static_cast<double>(pool) * page + rings) / 1073741824.0, vram_free_before_kv_,
-                      kFirstUseGib, later / 1073741824.0, static_cast<long long>(fit_ctx), opt.kv_pool_tokens > 0 ? " or --kv-pool-tokens" : "");
-        throw std::runtime_error(m);
+        throw std::runtime_error(std::format(
+            "qwen35 model: the KV of {} tokens needs {:.2f} GiB per card, {:.2f} GiB of VRAM is free ({:.1f} kept for the runtime, {:.2f} for the "
+            "vision tower loaded after the model): a max context of at most {} tokens fits one request here (lower --context / XEN_CONTEXT{})",
+            pool * k::kQsaPage, (static_cast<double>(pool) * page + rings) / 1073741824.0, vram_free_before_kv_, kFirstUseGib, later / 1073741824.0, fit_ctx,
+            opt.kv_pool_tokens > 0 ? " or --kv-pool-tokens" : ""));
       }
     }
     if (!qsa_bank.empty()) {
