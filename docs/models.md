@@ -7,7 +7,9 @@ install. This page describes what that folder must contain, where to keep it, an
 ## Where the models live
 
 The server is told which folder to load with `--model <dir>` (or `XEN_MODEL` in [`server.env`](server-env.md) / a
-per-model settings file). `~` is expanded to your home directory. Example:
+per-model settings file). The path is taken as written: your shell expands a `~` in the argument,
+`scripts/start-server.sh` and the launcher expand a leading `~` in a settings file, and the server itself expands
+nothing. Example:
 
 ```
 ./build/xenithium-server --model ~/models/flint-int4 ...
@@ -58,14 +60,25 @@ The engine reads these files from the folder you pass to `--model`:
 | `video_preprocessor_config.json` | no | The video preprocessor (multimodal checkpoints only). |
 
 A checkpoint is simply the set of files a Hugging Face model repository ships — you do not convert, quantise or
-repackage it. The failure messages name the missing piece directly: no `config.json` gives `config.json: cannot
-open`; a folder with no weights gives `<dir>: no .safetensors files`.
+repackage it. The failure messages name the missing piece with the folder it was looked for in: no `config.json`
+gives `<dir>/config.json: cannot open`; a folder with no weights gives `<dir>: no .safetensors files`.
 
 ### The architecture is picked from `config.json`
 
-The `model_type` in `config.json` selects one of the engine's architectures — `qwen38` (Qwen3.8 Flash-Next),
-`qwen35` (Qwen3.8-27B), `llama` (Nanbeige4.3-33B) and `flint` (Recursive Flint). [Supported
-models](../README.md#supported-models) lists the `model_type` of every checkpoint Xenithium is tested with.
+The `model_type` field of `config.json` selects the architecture module. Its value is what the checkpoint ships
+with, not the engine's name for the family, so two of the four differ from the architecture's name:
+
+| Architecture | `model_type` in `config.json` |
+| --- | --- |
+| `qwen38` (Qwen3.8 Flash-Next) | `qwen4_exp` |
+| `qwen35` (Qwen3.8-27B) | `qwen3_5` |
+| `llama` (Nanbeige4.3-33B) | `llama` |
+| `flint` (Recursive Flint) | `flint` |
+
+A `model_type` no module serves is refused at load with the value it read:
+`<dir>: no architecture module serves model_type '<value>'`. [Supported
+models](../README.md#supported-models) names the architecture of every checkpoint Xenithium is tested with, and the
+table under [Getting a model](#getting-a-model) the folder name each one's preset expects.
 
 ## Getting a model
 
