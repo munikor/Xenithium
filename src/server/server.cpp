@@ -326,6 +326,7 @@ struct Server::Impl final : core::EventSink {
     std::unique_ptr<text::OutputParser> parser;
     // Accumulators.
     std::string text, reasoning, content;
+    std::string raw;  // the generated text as fed to the parser (only under XEN_TOOL_PARSE_LOG)
     std::vector<ToolCall> calls;
     std::vector<std::string> stream_call_ids;
     // echo + logprobs.
@@ -353,6 +354,7 @@ struct Server::Impl final : core::EventSink {
     std::string chunk_head;  // `data: {"id"...,"choices":[{"index":` up to the index
     std::vector<std::unique_ptr<Choice>> choices;
     Value tools;  // chat: the request's tools (the parsers read their schemas)
+    bool tool_parse_log = false;  // XEN_TOOL_PARSE_LOG=1 and the request has tools the parser returns
     size_t remaining = 0;
     bool expired = false;  // a choice waited past the queue deadline: the answer is a 503
     // prompt_logprobs (an extension parameter): top alternatives per prompt
@@ -1654,6 +1656,7 @@ struct Server::Impl final : core::EventSink {
     g->top_n = sp.logprobs;
     g->prompt_lp = explicit_prompt_lp;
     g->forced = forced;
+    g->tool_parse_log = chat && tools_on && !forced && !no_tool_parse && tool_parse_log_on();
     g->forced_name = p.forced_name;
     g->parallel_calls = parallel_calls;
     if (explicit_prompt_lp >= 0) {
@@ -2029,6 +2032,47 @@ struct Server::Impl final : core::EventSink {
     return s;
   }
 
+  // XEN_TOOL_PARSE_LOG=1: one stderr line per finished choice of a request with tools whose output looks like it
+  // meant a call the parser did not return (tool markup in the text, or an answer that ends on ':' at a stop), with
+  // the tail of the raw generated text; and one line when a call was recovered from a malformed form.
+  static bool tool_parse_log_on() {
+    static const bool on = [] {
+      const char* v = std::getenv("XEN_TOOL_PARSE_LOG");
+      return v && *v && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+  }
+
+  void log_tool_parse_miss(const Gen& g, size_t idx, const Choice& ch) const {
+    const std::string& raw = ch.raw;
+    const int calls = ch.parser->tool_calls();
+    const char* reason = nullptr;
+    if (calls > 0) {
+      if (raw.find("<function=") != std::string::npos) return;  // the ordinary form
+      reason = raw.find("<tool_call>") != std::string::npos ? "json_call" : "missing_function_prefix";
+    } else if (raw.find("<tool_call>") != std::string::npos) {
+      reason = "tool_call_tag_without_call";
+    } else if (raw.find("<function=") != std::string::npos) {
+      reason = "function_tag_without_call";
+    } else if (raw.find("<parameter=") != std::string::npos) {
+      reason = "parameter_tag_without_call";
+    } else if (ch.parser->tool_markup()) {
+      reason = "markup_without_call";
+    } else {
+      size_t e = raw.size();
+      while (e > 0 && (raw[e - 1] == ' ' || raw[e - 1] == '\n' || raw[e - 1] == '\t' || raw[e - 1] == '\r')) --e;
+      if (e > 0 && raw[e - 1] == ':' && std::strcmp(ch.finish, "stop") == 0) reason = "colon_stop";
+    }
+    if (!reason) return;
+    size_t from = raw.size() > 600 ? raw.size() - 600 : 0;
+    while (from > 0 && from < raw.size() && (static_cast<unsigned char>(raw[from]) & 0xC0) == 0x80) ++from;
+    std::string tail;
+    json::write_string(std::string_view(raw).substr(from), tail);
+    std::fprintf(stderr, "%s id=%s choice=%zu reason=%s finish=%s calls=%d tokens=%d raw_bytes=%zu tail=%s\n",
+                 calls > 0 ? "TOOL_PARSE_RECOVERED" : "TOOL_PARSE_MISS", g.rid.c_str(), idx, reason, ch.finish, calls,
+                 ch.completion_tokens, raw.size(), tail.c_str());
+  }
+
   void message_json(const Choice& ch, std::string& s, bool forced = false) const {
     s += "\"message\":{\"role\":\"assistant\",\"content\":";
     if (ch.content.empty() && !ch.calls.empty() && !forced) s += "null";
@@ -2154,6 +2198,7 @@ struct Server::Impl final : core::EventSink {
 
     std::vector<text::Delta> deltas;
     if (ch.parser) {
+      if (g.tool_parse_log) ch.raw += out_text;
       ch.parser->feed(out_text, deltas);
       if (finishing) ch.parser->finish(deltas);
     }
@@ -2176,6 +2221,11 @@ struct Server::Impl final : core::EventSink {
         }
       }
       if (ch.parser && ch.parser->tool_calls() > 0 && std::strcmp(ch.finish, "stop") == 0) ch.finish = "tool_calls";
+      if (g.tool_parse_log && ch.parser) {
+        log_tool_parse_miss(g, idx, ch);
+        ch.raw.clear();
+        ch.raw.shrink_to_fit();
+      }
       if (g.forced) {
         forced_calls(g, ch);
         // the finish reason: "tool_calls" for required, "stop" for a named function

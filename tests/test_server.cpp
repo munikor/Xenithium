@@ -3519,6 +3519,69 @@ void test_responses_tools(const std::string &tokdir) {
          "server: /v1/responses stream: function_call item added, argument deltas, arguments done, completed");
 }
 
+// Calls the qwen3_xml reference parser loses (a Hermes JSON body in <tool_call>, a call missing its `<function`
+// prefix) come back as tool calls with finish_reason tool_calls, streamed and not.
+void test_chat_tool_recovery(const std::string &tokdir) {
+  text::Tokenizer tok;
+  std::string err;
+  if (!tok.load(tokdir, err)) return;
+  const auto chat = text::open_chat_format("qwen38");
+  const struct {
+    const char *what, *script;
+  } cases[] = {
+      {"a JSON call in <tool_call>",
+       "ok</think>Now the driver:\n\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>"},
+      {"a call missing its <function prefix", "ok</think>Re-running:\n\n=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"},
+  };
+  const std::string tools =
+      "\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}}}]";
+  for (const auto &cs : cases) {
+    core::StubConfig sc;
+    sc.model.name = "test-model";
+    sc.model.max_model_len = 4096;
+    sc.script = tok.encode(cs.script);
+    sc.script.push_back(tok.token_id("<|im_end|>"));
+    sc.eos_ids = {tok.token_id("<|im_end|>")};
+    sc.step_ms = 1;
+    sc.tokens_per_step = 3;
+    sc.slots = 2;
+    core::StubEngine stub(sc);
+    Running r;
+    start_server(r, stub, tok, chat.get());
+    const std::string body = "{\"messages\":[{\"role\":\"user\",\"content\":\"Weather in Paris?\"}]," + tools;
+    int st = 0;
+    const auto v = post(r.base + "/v1/chat/completions", body + "}", &st);
+    const json::Value *c = v.get_array("choices");
+    const json::Value *msg = c && !c->arr.empty() ? c->arr[0].get_object("message") : nullptr;
+    const json::Value *calls = msg ? msg->get_array("tool_calls") : nullptr;
+    const std::string *f = c && !c->arr.empty() ? c->arr[0].get_string("finish_reason") : nullptr;
+    const json::Value *fn = calls && calls->arr.size() == 1 ? calls->arr[0].get_object("function") : nullptr;
+    expect(st == 200 && fn && fn->get_string("name") && *fn->get_string("name") == "get_weather" && fn->get_string("arguments") &&
+               *fn->get_string("arguments") == "{\"city\": \"Paris\"}" && f && *f == "tool_calls",
+           std::string("server: ") + cs.what + " -> a tool call, finish tool_calls (" + json::dump(v).substr(0, 400) + ")");
+    const auto res = xenithium::http::request("POST", r.base + "/v1/chat/completions", body + ",\"stream\":true}", 30);
+    std::string name, args, finish;
+    for (size_t p = 0; (p = res.body.find("data: ", p)) != std::string::npos;) {
+      const size_t e = res.body.find("\n\n", p);
+      json::Value ev;
+      if (json::parse(res.body.substr(p + 6, e - p - 6), ev))
+        if (const json::Value *ch = ev.get_array("choices"); ch && !ch->arr.empty()) {
+          if (const std::string *fr = ch->arr[0].get_string("finish_reason")) finish = *fr;
+          const json::Value *d = ch->arr[0].get_object("delta");
+          if (const json::Value *tc = d ? d->get_array("tool_calls") : nullptr)
+            for (const auto &x : tc->arr)
+              if (const json::Value *xf = x.get_object("function")) {
+                if (const std::string *s = xf->get_string("name")) name += *s;
+                if (const std::string *s = xf->get_string("arguments")) args += *s;
+              }
+        }
+      p = e == std::string::npos ? res.body.size() : e;
+    }
+    expect(res.status == 200 && name == "get_weather" && args == "{\"city\": \"Paris\"}" && finish == "tool_calls",
+           std::string("server stream: ") + cs.what + " -> the same tool call, finish tool_calls (" + name + " " + args + " " + finish + ")");
+  }
+}
+
 // usage.prompt_tokens_details.cached_tokens is the request's own prefix-cache share (the stub's cache: the longest
 // prefix shared with an earlier prompt, up to the last token), on every endpoint, streamed or not
 void test_cached_usage(const std::string &tokdir) {
@@ -5004,6 +5067,7 @@ int main() {
   test_images(dir);
   test_responses(dir);
   test_responses_tools(dir);
+  test_chat_tool_recovery(dir);
   test_cached_usage(dir);
   test_prepare(dir);
   std::filesystem::remove_all(dir);
