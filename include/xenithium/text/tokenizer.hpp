@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,6 +40,13 @@ class Tokenizer {
   // template carries the markers). Special and added tokens in the text are parsed as tokens.
   // Thread-safe.
   std::vector<int32_t> encode(std::string_view text) const;
+  // A byte range [begin, end) of the text.
+  struct TextSpan {
+    size_t begin = 0, end = 0;
+  };
+  // Same, except that no special or added token is parsed where one would start inside a span of as_text
+  // (ascending, not overlapping): those bytes are encoded as ordinary text. With no spans == encode(text).
+  std::vector<int32_t> encode(std::string_view text, std::span<const TextSpan> as_text) const;
 
   // Ids the tokenizer knows: max id + 1 (added tokens included). The model's vocabulary
   // (lm_head rows) may be larger; ids in between decode to nothing.

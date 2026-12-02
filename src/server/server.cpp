@@ -26,11 +26,14 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "xenithium/server/placeholder_literals.hpp"
 #include "xenithium/server/responses.hpp"
 #include "xenithium/text/json_constraint.hpp"
 #include "xenithium/util/env.hpp"
@@ -1476,8 +1479,20 @@ struct Server::Impl final : core::EventSink {
           vids.push_back(std::move(ids));
         }
         const int32_t pad = cfg.media->image_token(), vpad = cfg.media->video_token();
-        size_t found = 0, vfound = 0;
-        for (int32_t t : prompt) found += t == pad, vfound += vpad >= 0 && t == vpad;
+        auto count_placeholders = [&] {
+          std::pair<size_t, size_t> n{0, 0};  // image, video
+          for (int32_t t : prompt) n.first += t == pad, n.second += vpad >= 0 && t == vpad;
+          return n;
+        };
+        auto [found, vfound] = count_placeholders();
+        if (found > imgs.size() || vfound > vids.size()) {  // the text quotes a placeholder: read those as text
+          const int32_t placeholder_ids[] = {pad, vpad};
+          if (auto as_text = encode_placeholder_literals_as_text({.format = *chat_fmt, .messages = *messages, .tools = tools, .options = opt},
+                                                                 rendered, tok, placeholder_ids)) {
+            prompt = std::move(*as_text);
+            std::tie(found, vfound) = count_placeholders();
+          }
+        }
         if (found != imgs.size() || vfound != vids.size())
           return send_error({400, "the rendered prompt has " + std::to_string(found) + " image and " + std::to_string(vfound) + " video placeholders for " +
                                       std::to_string(imgs.size()) + " images and " + std::to_string(vids.size()) + " videos",
