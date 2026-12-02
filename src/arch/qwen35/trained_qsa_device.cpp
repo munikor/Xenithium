@@ -426,6 +426,11 @@ void Device::set_delta(int card,int slot,int delta) {
   // it on this same in-order compute queue, as the projection uploads are. A reader on another queue must wait for it.
   p_->fab.compute(card).fill(p_->cards.at(card).delta+slot,int32_t(delta),1);
 }
+void Device::clear_open(int slot) {
+  if(slot<0 || slot>=p_->slots) throw std::invalid_argument("trained QSA: invalid open-block slot");
+  // not waited, as set_delta: the entry's readers follow on the same in-order compute queue
+  for(int c=0;c<int(p_->cards.size());++c) p_->fab.compute(c).fill(p_->cards[c].open+size_t(slot)*4,int32_t(-1),4);
+}
 void Device::set_mrope(uint32_t hmask,uint32_t wmask) {
   // At load (Model::set_vision): kernels capture a History by value at submission, so a launch already submitted keeps
   // the old masks.

@@ -801,6 +801,8 @@ class Model {
   bool qsa_follows_rope_delta() const { return tier_limit_.size() <= 1; }
   bool qsa_rope_ok(int64_t delta) const { return delta == 0 || qsa_follows_rope_delta(); }
   void qsa_sync_delta(int slot, int64_t delta);  // the selector cards' copy of a slot's delta
+  // the selector's history of the slot is complete up to pos, a sequence start (0) or an aligned snapshot
+  void qsa_track_from(int slot, int64_t pos);
   int64_t pf_delta_before_ = 0;  // the single-sequence prefill's delta before its chunk (pf_rope_rows moves it)
   void qsa_invalidate_snapshots(int slot,int64_t retained=-1);
   uint32_t qsa_stage_rows_=0;
