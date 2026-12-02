@@ -21,6 +21,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "xenithium/util/image.hpp"
@@ -3559,6 +3560,79 @@ void test_cached_usage(const std::string &tokdir) {
   }
 }
 
+// A prompt longer than the window with no max_tokens is a context-length error, not "max_tokens must be at least 1":
+// the default (the room left) is negative there. A sent max_tokens < 1 is still the max_tokens error.
+void test_context_error(const std::string &tokdir) {
+  text::Tokenizer tok;
+  std::string err;
+  if (!tok.load(tokdir, err)) return;
+  const auto chat = text::open_chat_format("qwen38");
+  core::StubConfig sc;
+  sc.model.name = "test-model";
+  sc.model.max_model_len = 256;
+  sc.script = tok.encode("The answer is 4.");
+  sc.eos_ids = {tok.token_id("<|im_end|>")};
+  sc.step_ms = 1;
+  sc.slots = 1;
+  core::StubEngine stub(sc);
+  Running r;
+  start_server(r, stub, tok, chat.get());
+  auto message_of = [](const json::Value &v) {
+    const json::Value *e = v.get_object("error");
+    const std::string *m = e ? e->get_string("message") : nullptr;
+    return m ? *m : std::string();
+  };
+  std::string words;
+  for (int i = 0; i < 400; ++i) words += "hello ";  // over 256 tokens whatever the merges
+  const std::string over = "[{\"role\":\"user\",\"content\":\"" + words + "\"}]";
+  int st = 0;
+  auto v = post(r.base + "/v1/chat/completions", "{\"messages\":" + over + "}", &st);
+  std::string m = message_of(v);
+  expect(st == 400 && m.find("maximum context length is 256 tokens") != std::string::npos && m.find("max_tokens must") == std::string::npos,
+         "server: an over-long chat prompt without max_tokens gets the context-length error (" + std::to_string(st) + ": " + m.substr(0, 120) + ")");
+  v = post(r.base + "/v1/chat/completions", "{\"messages\":" + over + ",\"max_tokens\":16}", &st);
+  m = message_of(v);
+  expect(st == 400 && m.find("maximum context length is 256 tokens") != std::string::npos,
+         "server: an over-long chat prompt with a max_tokens gets the context-length error (" + m.substr(0, 120) + ")");
+  for (const char *key : {"max_tokens", "max_completion_tokens"}) {
+    v = post(r.base + "/v1/chat/completions",
+             std::string("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"") + key + "\":0}", &st);
+    m = message_of(v);
+    expect(st == 400 && m == "max_tokens must be at least 1", std::string("server: a sent ") + key + " of 0 is \"max_tokens must be at least 1\" (" + m + ")");
+  }
+  // an over-long prompt reports no negative output request
+  v = post(r.base + "/v1/chat/completions", "{\"messages\":" + over + "}", &st);
+  m = message_of(v);
+  expect(m.find("requested 0 output tokens") != std::string::npos && m.find("requested -") == std::string::npos,
+         "server: the context-length error for an unset cap does not report a negative request (" + m.substr(0, 120) + ")");
+  // completions: a prompt of exactly max_model_len tokens, and a cap past the room, are context errors; the last token fits
+  auto ids = [](int n) {
+    std::string a = "[";
+    for (int i = 0; i < n; ++i) a += (i ? ",5" : "5");
+    return a + "]";
+  };
+  for (const auto& [n, cap, ok] : {std::tuple<int, int, bool>{256, 1, false}, {255, 2, false}, {255, 1, true}}) {
+    v = post(r.base + "/v1/completions", "{\"prompt\":" + ids(n) + ",\"max_tokens\":" + std::to_string(cap) + "}", &st);
+    m = message_of(v);
+    expect(ok ? st == 200 : st == 400 && m.find("maximum context length is 256 tokens") != std::string::npos,
+           "server: completions prompt " + std::to_string(n) + " + max_tokens " + std::to_string(cap) + (ok ? " fits" : " is a context-length error") +
+               " (" + std::to_string(st) + ": " + m.substr(0, 80) + ")");
+  }
+  // max_completion_tokens wins over max_tokens when both are sent: a valid one rescues an invalid max_tokens
+  v = post(r.base + "/v1/chat/completions", "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_completion_tokens\":4,\"max_tokens\":0}", &st);
+  expect(st == 200, "server: max_completion_tokens takes precedence over max_tokens (" + std::to_string(st) + ")");
+  // a prompt that fits, no max_tokens: the cap is the room left (ignore_eos runs the stub to it)
+  v = post(r.base + "/v1/chat/completions",
+           "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"ignore_eos\":true,\"temperature\":0}", &st);
+  const json::Value *u = v.get_object("usage");
+  const json::Value *pt = u ? u->get("prompt_tokens") : nullptr, *ct = u ? u->get("completion_tokens") : nullptr;
+  expect(st == 200 && pt && ct && static_cast<long long>(pt->num + ct->num) == 256,
+         "server: a chat prompt that fits, without max_tokens, may use the rest of the window (" + std::to_string(st) + ", " +
+             (pt && ct ? std::to_string(static_cast<long long>(pt->num)) + "+" + std::to_string(static_cast<long long>(ct->num)) : std::string("?")) + ")");
+  r.srv->stop();
+  r.th.join();
+}
+
 void test_prefix_mark(const std::string &tokdir) {
   text::Tokenizer tok;
   std::string err;
@@ -4773,6 +4847,7 @@ int main() {
   test_constraint(dir);
   test_server(dir);
   test_prefix_mark(dir);
+  test_context_error(dir);
   test_images(dir);
   test_responses(dir);
   test_responses_tools(dir);

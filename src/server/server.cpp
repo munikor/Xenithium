@@ -1225,10 +1225,13 @@ struct Server::Impl final : core::EventSink {
     }
     if (!have) {
       if (!read_int(r, "max_tokens", iv, present, err)) return false;
-      if (present) mt = iv;
+      if (present) mt = iv, have = true;
     }
-    if (mt < 1) return err = {400, "max_tokens must be at least 1", "BadRequestError", "max_tokens"}, false;
+    // Only a cap the client sent can be "< 1": an unset one defaults to the room left, which is < 1 exactly when the
+    // prompt does not fit, and that is the context error below, not a max_tokens one.
+    if (have && mt < 1) return err = {400, "max_tokens must be at least 1", "BadRequestError", "max_tokens"}, false;
     if (static_cast<long long>(prompt_len) >= model.max_model_len || mt > room) {
+      mt = std::max(mt, 0LL);  // an unset cap defaults to a negative room here; do not report a negative request
       err = {400,
              "This model's maximum context length is " + std::to_string(model.max_model_len) +
                  " tokens. However, you requested " + std::to_string(mt) + " output tokens and your prompt contains " +
