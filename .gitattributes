@@ -3,5 +3,8 @@
 Dockerfile  text eol=lf
 *.yaml      text eol=lf
 *.cmake     text eol=lf
+*.env       text eol=lf
+docker/deps.lock text eol=lf
+tools/bench/corpus/** text eol=lf
 CMakeLists.txt text eol=lf
 docker/keys/** -text
