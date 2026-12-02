@@ -439,16 +439,7 @@ Model::Model(const l0::Loader &loader, Fabric &fab, const std::string &dir, cons
           mr.hs = static_cast<float *>(dev(z.hs * 4));
         }
         mr.part = static_cast<float *>(dev(static_cast<size_t>(R) * H * 4));  // split mode
-        // Staging for the multi-segment cold experts of a call, out of the hot budget.
-        if (opt.prefill_cold_stage > 0) {
-          size_t st = ExpertLayout::of(cfg_).stride;
-          k::moe_tp_layout(cfg_.hidden, cfg_.moe_inter, nc_, &st);
-          mr.stage_cap = opt.prefill_cold_stage;
-          mr.stage_stride = st;
-          mr.stage = static_cast<uint8_t *>(dev(st * static_cast<size_t>(mr.stage_cap)));
-          mr.tab2 = static_cast<const uint8_t **>(dev(static_cast<size_t>(cfg_.experts) * 8));
-          mr.stage_list = static_cast<int32_t *>(dev(static_cast<size_t>(mr.stage_cap + 1) * 4));
-        }
+        // (MoeRowsScratch::stage comes out of the hot budget, only when some experts stay cold: pf_stage_alloc)
         // the many-row head's logits group in y (bf16 [lp_rows][vocab per card]); as many
         // rows as y holds (105 at 512-row chunks: 5 lm_head passes per chunk instead of 8)
         K.pf.lp_rows = static_cast<int>(std::min<size_t>(kPfLpRows, z.y / static_cast<size_t>(head_->vocab_per_card())));
@@ -762,11 +753,6 @@ Model::Model(const l0::Loader &loader, Fabric &fab, const std::string &dir, cons
       K.tab = static_cast<const uint8_t **>(fab.alloc(c, t.size() * 8));
       K.mem.push_back(K.tab);
       q.memcpy(K.tab, t.data(), t.size() * 8).wait();
-      if (K.pf.moe.stage_cap > 0) {  // every blob is in VRAM: no cold flags
-        K.cold = static_cast<uint8_t *>(fab.alloc(c, std::max<size_t>(t.size(), 4096)));
-        K.mem.push_back(K.cold);
-        q.memset(K.cold, 0, std::max<size_t>(t.size(), 4096)).wait();
-      }
       ls_.hot[c] = per;
     }
     ls_.total_s = since_s(t_all);
@@ -809,20 +795,23 @@ Model::Model(const l0::Loader &loader, Fabric &fab, const std::string &dir, cons
       room = free_now - (opt.reserve_gib + ls_.onednn_gib) * 1073741824.0;
       fit = std::clamp<int64_t>(static_cast<int64_t>(room / static_cast<double>(stride)), 0, per_total);
     }
-    // Some experts stay cold: the live exchange's spare blobs and the prefill's layer-ahead fetch buffers, out of the hot
-    // experts (allocated now, so the count below sees them)
-    if ((opt.hot >= 0 ? std::min(opt.hot, fit) : fit) < per_total && opt.moe_tp && opt.moe_cpu.mode == "off") {
+    // Some experts stay cold: the prefill's cold-expert stage, the live exchange's spare blobs and the prefill's
+    // layer-ahead fetch buffers, out of the hot experts (allocated now, so the count below sees them). The exchange and
+    // the fetch run only without the MoE CPU path.
+    if ((opt.hot >= 0 ? std::min(opt.hot, fit) : fit) < per_total && opt.moe_tp) {
       const int per = cfg_.experts;
+      const bool cpu_off = opt.moe_cpu.mode == "off";
       size_t extra = 0;
       for (int c = 0; c < nc_; ++c) {
         Card &K = *cards_[static_cast<size_t>(c)];
-        if (opt.exchange)
+        if (opt.prefill_cold_stage > 0 && ms_.shape.tp) pf_stage_alloc(c, opt.prefill_cold_stage, stride);
+        if (cpu_off && opt.exchange)
           for (int i = 0; i < opt.exchange_spares; ++i) {
             auto *p = static_cast<uint8_t *>(fab.alloc(c, stride));
             x_spare_mem_[c].push_back(p);
             x_spare_[c].push_back(p);
           }
-        if (opt.prefill_fetch > 0) {
+        if (cpu_off && opt.prefill_fetch > 0) {
           auto dev = [&](size_t b) {
             void *p = fab.alloc(c, std::max<size_t>(b, 4096));
             K.mem.push_back(p);
@@ -853,7 +842,9 @@ Model::Model(const l0::Loader &loader, Fabric &fab, const std::string &dir, cons
             }
           }
         }
-        if (c == 0) extra = (x_spare_[0].size() + (pf_fetch_cap_ > 0 ? kPfFetchBufs * static_cast<size_t>(pf_fetch_cap_) : 0)) * stride;
+        if (c == 0)
+          extra = (static_cast<size_t>(K.pf.moe.stage_cap) + x_spare_[0].size() + (pf_fetch_cap_ > 0 ? kPfFetchBufs * static_cast<size_t>(pf_fetch_cap_) : 0)) *
+                  stride;
       }
       if (known) fit = std::clamp<int64_t>(static_cast<int64_t>((room - static_cast<double>(extra)) / static_cast<double>(stride)), 0, per_total);
     }
@@ -1018,6 +1009,25 @@ void Model::begin_sequence() {
   sq.ple_ctx.reset(ple_tab_->layout());
   if (dflash_) dflash_->settle(slot_, 0);  // a fresh sequence drops the slot's deferred drafter rows
   kvp_.release(slot_);  // a fresh sequence holds no pages of a shared pool (the fixed layout keeps its own)
+}
+
+// The prompt's cold-expert stage on card c (MoeRowsScratch::stage): `cap` blobs of `blob_bytes`, the call's blob table
+// and the staged list. Called only when some experts stay in host RAM: with every expert in VRAM the stage would hold
+// VRAM that the KV pool or the experts could use.
+void Model::pf_stage_alloc(int c, int cap, size_t blob_bytes) {
+  Card &K = *cards_[static_cast<size_t>(c)];
+  auto dev = [&](size_t b) {  // zeroed, as the rest of the prefill scratch
+    void *p = fab_.alloc(c, std::max<size_t>(b, 64));
+    fab_.compute(c).memset(p, 0, std::max<size_t>(b, 64));
+    K.mem.push_back(p);
+    return p;
+  };
+  auto &mr = K.pf.moe;
+  mr.stage_cap = cap;
+  mr.stage_stride = blob_bytes;
+  mr.stage = static_cast<uint8_t *>(dev(blob_bytes * static_cast<size_t>(cap)));
+  mr.tab2 = static_cast<const uint8_t **>(dev(static_cast<size_t>(cfg_.experts) * 8));
+  mr.stage_list = static_cast<int32_t *>(dev(static_cast<size_t>(cap + 1) * 4));
 }
 
 // The GDN layers' attention input by owner (prefill.cpp pf_gdn_owner_inputs): where a prompt's rows live on their

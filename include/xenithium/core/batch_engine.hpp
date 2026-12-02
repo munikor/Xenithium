@@ -359,7 +359,7 @@ struct BatchConfig {
   // lend_pressure: when a reservation would give lent experts back, first drop parked sequences holding pages above the
   // keep, least recently used first: "kv" = never (KV wins, the experts go), "lru" = any such parked sequence, "idle" =
   // those parked at least lend_grace_s.
-  double lend_park_s = 300;
+  double lend_park_s = 3600;
   std::string lend_pressure = "kv";
   double lend_grace_s = 60;
   // The draft depth of a speculative step chosen from the running requests' acceptance

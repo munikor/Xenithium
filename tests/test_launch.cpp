@@ -459,10 +459,10 @@ void test_catalog(const std::string &root) {
                !unused_reason(*kl, "llama", dv).empty() && !unused_reason(*kl, "flint", dv).empty(),
            "KV lending: a choice on / off (default on) + its keep (32768) for qwen38 and the dense 27B (qwen38-27b round 89), flags from the docs");
     const Spec *kp = cat.find("XEN_KV_LEND_PARK_S"), *kr = cat.find("XEN_KV_LEND_PRESSURE"), *kg = cat.find("XEN_KV_LEND_GRACE_S");
-    expect(kp && kr && kg && kp->def == "300" && kp->flag == "--kv-lend-park-s" && kr->def == "kv" && kr->choices.size() == 3 &&
-               kr->flag == "--kv-lend-pressure" && kg->def == "60" && kg->flag == "--kv-lend-grace-s" && unused_reason(*kr, "qwen38", dv).empty() &&
-               !unused_reason(*kp, "qwen35", dv).empty(),
-           "KV lending vs the prefix cache: park timeout 300 s, pressure kv / lru / idle, grace 60 s (qwen38), flags from the docs");
+    expect(kp && kr && kg && kp->def == "3600" && kp->flag == "--kv-lend-park-s" && kp->choices.size() == 5 && kr->def == "kv" &&
+               kr->choices.size() == 3 && kr->flag == "--kv-lend-pressure" && kg->def == "60" && kg->flag == "--kv-lend-grace-s" &&
+               unused_reason(*kr, "qwen38", dv).empty() && !unused_reason(*kp, "qwen35", dv).empty(),
+           "KV lending vs the prefix cache: park timeout 3600 s with 0 = never and 3600 offered, pressure kv / lru / idle, grace 60 s (qwen38), flags from the docs");
     {
       const Spec *gr = cat.find("XEN_PREFILL_GEMM_ROWS");
       Values es = dv;

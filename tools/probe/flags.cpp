@@ -89,8 +89,8 @@ std::string g_gdn_cap;  // model --gdn-cap FILE: the GDN trunk's calibration inp
 int g_gdn_cap_rows = 4096, g_gdn_cap_every = 4;  // model --w4 PAT.., int8 plan matrices loaded as int4 RTN (ModelOptions:w4_tensors)
 // --gdn-scan 0|1: ModelOptions:gdn_scan for every model command.
 bool g_gdn_scan = true;
-// --pf-cold-stage N: ModelOptions:prefill_cold_stage for every model command.
-int g_pf_cold_stage = 16;
+// --pf-cold-stage N: ModelOptions:prefill_cold_stage for every model command (default: the engine's, 128).
+int g_pf_cold_stage = 128;
 // --pf-fetch N: ModelOptions:prefill_fetch for every model command.
 int g_pf_fetch = 0;
 // --pf-graphs 0|1, --pf-graph-gate N, --pf-graph-sizes N,N (probe.hpp)

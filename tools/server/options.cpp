@@ -59,8 +59,8 @@
 // --prefill-gemm-rows N [1024] qwen35 with --prefill-gemm onednn: the rows per call from which the wide W4A8 GEMMs
 //   take oneDNN (128..4096). Below 1024: shorter prompts take oneDNN's rounding (a numerics change), and it pays only
 //   while --kv-lend keeps the layouts
-// --prefill-cold-stage N [16] VRAM blobs per card for copying a prefill call's multi-segment cold experts once
-//   (0 = read every segment over PCIe)
+// --prefill-cold-stage N [128] VRAM blobs per card for copying a prefill call's multi-segment cold experts once, taken
+//   only when some experts stay in host RAM (0 = read every segment over PCIe)
 // --prefill-fetch N [0] qwen38 on two cards: VRAM for N cold expert blobs per layer, three times per card; a prompt
 //   call of 4,096 rows and more copies each layer's cold experts (up to N) into it on the copy engine while the layers
 //   before it compute, instead of its MoE reading them over PCIe (0 = off); identical output
@@ -72,7 +72,7 @@
 //   the wide prefill matrices' oneDNN layouts instead (no repack per call, given back the same way); there
 //   --kv-lend-keep applies, the three below do not.
 // --kv-lend-keep N [32768] KV tokens kept free below the lent pages (one eviction per N tokens of growth)
-// --kv-lend-park-s S [300] a parked prefix (prefix cache) holding pages above the keep is dropped after S seconds
+// --kv-lend-park-s S [3600] a parked prefix (prefix cache) holding pages above the keep is dropped after S seconds
 //   parked, so its pages are lent to experts again while idle (0 = never)
 // --kv-lend-pressure kv|lru|idle [kv] when a request's KV would give lent experts back: kv = it does (parked prefixes
 //   stay); lru = parked prefixes above the keep are dropped first, least recently used first; idle = only those parked
