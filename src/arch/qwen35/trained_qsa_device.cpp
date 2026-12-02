@@ -396,7 +396,8 @@ k::GqaTrainedPrefill Device::prefill(int card,const k::gqa_bf16 *x,int rows,int 
   index_blocks(q,h,p_->eps,rows,slot,pos,{},nullptr,false);
   publish_tail(q,h,slot,pos,rows,h.pf_raw);
   if(bank_layer+1==int(d.layer.size())) {
-    // after every bank read the old entry: the open block's first row, if this call wrote it
+    // after every bank read the old entry: the open block's first row, if this call wrote it. The banks' prefill calls
+    // run in layer order on this one in-order queue, so the last bank's write follows every bank's read.
     const int end=pos+rows, first=end-end%4;
     q.single_task([=] {
       int32_t *o=h.open+size_t(slot)*4;
@@ -421,9 +422,13 @@ void Device::set_rows_thw(int card,const int32_t *thw,int rows) {
 }
 void Device::set_delta(int card,int slot,int delta) {
   if(slot<0 || slot>=p_->slots) throw std::invalid_argument("trained QSA: invalid delta slot");
+  // Not waited: every reader of the delta (norm_index, index_blocks, the open-entry write, the accepts) is enqueued after
+  // it on this same in-order compute queue, as the projection uploads are. A reader on another queue must wait for it.
   p_->fab.compute(card).fill(p_->cards.at(card).delta+slot,int32_t(delta),1);
 }
 void Device::set_mrope(uint32_t hmask,uint32_t wmask) {
+  // At load (Model::set_vision): kernels capture a History by value at submission, so a launch already submitted keeps
+  // the old masks.
   for(auto &c:p_->cards) {
     // accept_many's device copy of the records is taken once, at the first batched accept
     if(c.banks_dev) throw std::logic_error("trained QSA: set_mrope after the first batched accept; call it at load");

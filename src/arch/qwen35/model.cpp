@@ -2996,7 +2996,8 @@ bool Model::pf_step(int layers) {
     q.memcpy(cards_[c]->pf_pos, pos.data(), static_cast<size_t>(S) * 4);
     q.memcpy(cards_[c]->pf_acc, acc.data(), static_cast<size_t>(S) * 4);
     if (pf_.rope_rows) q.memcpy(cards_[c]->pf_rope, pf_rope_host_.data(), pf_rope_host_.size() * 2);  // (host rows kept to the chunk's end)
-    if (trained_qsa3_) {  // a single sequence's rows carry their (t, h, w); merged segments are text: position + delta
+    if (trained_qsa3_) {  // a single sequence's rows carry their (t, h, w); merged segments are text (prefill_mergeable
+                          // takes no image row): position + delta, as their attention rope rows
       const bool own = pf_.rope_rows && !multi && qsa_covered_[slot_] >= 0;
       trained_qsa3_->set_rows_thw(static_cast<int>(c), own ? pf_thw_host_.data() : nullptr, own ? static_cast<int>(pf_thw_host_.size() / 3) : 0);
     }

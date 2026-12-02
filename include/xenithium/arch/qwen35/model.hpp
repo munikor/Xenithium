@@ -793,7 +793,8 @@ class Model {
   std::vector<int> trained_qsa_layer_;  // model layer -> bank index; -1 is stock dispatch
   static constexpr int kTrainedQsaShort=8192;
   std::vector<int64_t> qsa_covered_;  // contiguous logical token count; -1 means disabled/incomplete
-  std::vector<int32_t> qsa_delta_dev_;  // each slot's rope delta as the selector's cards hold it
+  std::vector<int32_t> qsa_delta_dev_;  // each slot's rope delta as the selector's cards hold it (only qsa_sync_delta
+                                        // writes the cards' copy; both start at 0, so a reset slot cannot drift)
   std::vector<int32_t> pf_thw_host_;  // the chunk's M-RoPE (t, h, w) per row, beside pf_rope_host_
   // The selector follows a slot's rope delta (M-RoPE after an image) unless YaRN tiers are on: there a delta points the
   // text at another tier's rows of the attention's rope table, rows the selector's own table does not have.

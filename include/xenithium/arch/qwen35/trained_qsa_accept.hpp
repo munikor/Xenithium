@@ -20,9 +20,10 @@ struct History {
   const float *norm, *rope;
   int cap;
   // M-RoPE (image input). thw: this prefill call's own (t, h, w) per row, else null: a row at position p sits at
-  // p + its slot's delta on all three (text; the delta is 0 until an image). open: per slot the first row of the
-  // open 4-row block when a prefill wrote it (position, t, h, w; position -1: none). hmask / wmask: the rotary
-  // frequencies that take h / w (Mrope::pick); zero leaves every frequency on t, the text rope.
+  // p + its slot's delta on all three (text; the delta is 0 until an image: with YaRN tiers on, a slot with a delta
+  // keeps no selector coverage, Model::qsa_follows_rope_delta). open: per slot the first row of the open 4-row block
+  // when a prefill wrote it (position, t, h, w; position -1: none). hmask / wmask: the rotary frequencies that take
+  // h / w (Mrope::axis_mask); zero leaves every frequency on t, the text rope.
   const int32_t *thw=nullptr;
   const int32_t *delta=nullptr;
   int32_t *open=nullptr;

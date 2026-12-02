@@ -22,7 +22,8 @@ class Device {
   // thw_row0 >= 0: the rows' M-RoPE positions start at that row of set_rows_thw's rows; -1: position + the slot's delta
   kernels::GqaTrainedPrefill prefill(int card, const kernels::gqa_bf16 *x, int rows, int slot, int pos, int bank_layer = 0, int fa_rows = 0, int thw_row0 = -1);
   // M-RoPE (image input): the next prefill call's (t, h, w) per row (host, rows x 3; null clears), a slot's delta (on
-  // the card's compute queue, before the work that reads it), and the frequencies that take h / w (Mrope::axis_mask)
+  // the card's compute queue, before the work that reads it), and the frequencies that take h / w (Mrope::axis_mask;
+  // at load, refused after the first batched accept)
   void set_rows_thw(int card, const int32_t *thw, int rows);
   void set_delta(int card, int slot, int delta);
   void set_mrope(uint32_t hmask, uint32_t wmask);
