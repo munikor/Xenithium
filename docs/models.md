@@ -21,6 +21,10 @@ drafter). Two settings name the folder, and they are not the same thing:
   checkpoints you can serve and the DFlash drafter list; the server itself never reads it. Default: the project's
   own `models/` folder. Set it to `~/models` to have the launcher list the checkpoints you downloaded there.
 
+`scripts/download-model.sh` writes into that same folder so a download lands where the launcher looks: `MODELS_DIR`
+when you set it, else an exported `XEN_MODELS_DIR`, else `~/models`. The helper reads no settings file, so point it
+somewhere else by exporting the variable rather than saving it in `server.env`.
+
 A `~/models/` folder typically looks like this — a checkpoint and its drafter, each its own directory:
 
 ```

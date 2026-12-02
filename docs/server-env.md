@@ -12,6 +12,9 @@ the script are appended to the server's command line, so a flag passed by hand w
   2 with the reason.
 - `SERVE_ENV=FILE` reads FILE instead of `server.env` (relative to the repo root; a missing FILE is an error), e.g. a
   profile under `profiles/`.
+- `MODELS_DIR=<folder>` is what `scripts/download-model.sh` downloads into: it wins over an exported
+  `XEN_MODELS_DIR` and over the `~/models` default. The helper reads no settings file, so a folder set in
+  `server.env` alone does not move a download (docs/models.md, "The models folder").
 
 `scripts/launch.sh` edits these settings interactively, shows each one's description, and launches and watches the
 server ([launcher.md](launcher.md)). Its defaults come from the script and its flags from this page, so a setting added
@@ -100,7 +103,7 @@ gets what differs from the model's file and the defaults; keys it already lists 
 | setting | default | flag | meaning |
 | --- | --- | --- | --- |
 | `XEN_MODEL` | `~/models/qwen38-w4a16` | `--model` | The checkpoint folder to serve: weights, `tokenizer.json`, `generation_config.json`.<br><br>Its architecture (qwen38, qwen35, llama, flint) decides which settings apply. The others are hidden.<br><br>Tip: press `m` to pick a checkpoint. |
-| `XEN_MODELS_DIR` | empty | (launcher) | The folder the launcher scans for checkpoints: the `m` list and the drafter lists.<br><br>`empty`  the project's `models/` folder<br><br>Note: only the launcher reads it. The server never does. |
+| `XEN_MODELS_DIR` | empty | (launcher) | The folder the launcher scans for checkpoints: the `m` list and the drafter lists.<br><br>`empty`  the project's `models/` folder<br><br>Note: only the launcher reads it, and the server never does. `scripts/download-model.sh` downloads there too when it is exported in the environment (`MODELS_DIR` wins over it). |
 | `XEN_HOST` | `0.0.0.0` | `--host` | Who can reach the API.<br><br>`0.0.0.0`  any machine on your network<br>`127.0.0.1`  this computer only |
 | `XEN_PORT` | `8000` | `--port` | Port of the OpenAI-compatible API: `http://HOST:PORT/v1`. |
 | `XEN_SERVED_NAME` | `xenithium` | `--served-model-name` | The model name clients send and see: `/v1/models` and the "model" field of a request.<br><br>`empty`  the checkpoint's folder name<br><br>Note: a request that names another model gets HTTP 404. |
