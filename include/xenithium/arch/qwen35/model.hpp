@@ -578,6 +578,27 @@ class Model {
   int read_keys(int slot, int layer, int card, int pages, std::vector<int8_t> &k, std::vector<float> &ks);
   // (checks): bytes of card c's memory at src into the host (waits)
   void read_device(int card, const void *src, void *dst, size_t bytes) { fab_.compute(static_cast<size_t>(card)).memcpy(dst, src, bytes).wait(); }
+  // Diagnostics (the probe's prefix35 XEN_P35_LAYER_HASH; off unless lhash_on): every many-row prefill chunk hashes its
+  // intermediate buffers per card, in order on the card's compute queue (one small kernel per point, no host wait: a
+  // 64-bit hash per 16 KiB block, or per KV page), and copies the hashes back once the chunk has drained. level 1 =
+  // every op (norms and their W4A8 codes, q|k|v, q, attention, the chunk's KV pages and key bounds, the GDN projections,
+  // core output, state and window, the per-card partials, the sums), 2 = the residual and the mixer / MLP sums only.
+  // Summed buffers are hashed on the card's own rows (pair_split_owner_rows) when the call splits its sums.
+  struct LhPoint {
+    int64_t pos = 0;  // the chunk's first position
+    int layer = -1, card = 0;
+    const char *op = "";
+    int dtype = 0;  // 0 bf16, 1 f32, 2 int8, 3 raw bytes
+    int row0 = 0;   // the chunk row the buffer's first byte belongs to; -1 = paged (a block = one KV page from logical page page0)
+    int64_t page0 = 0;  // paged: the first logical page
+    size_t bytes = 0, row_bytes = 0, blk = 0, n = 0;  // n blocks of blk bytes (row_bytes 0: no row structure)
+    size_t at = 0;  // (the card's device hashes)
+    std::vector<uint64_t> h;  // one hash per block (after the chunk drained)
+  };
+  void lhash_on(int level, size_t mib = 32);  // mib: per card, the hashes of one chunk (~10 MiB at level 1 on the dense 27B, TP2)
+  void lhash_begin(int64_t capture = -1);  // a new run: no points yet; capture >= 0: that point's bytes to the host too
+  std::vector<LhPoint> lhash_take() { return std::move(lh_.pts); }
+  const std::vector<uint8_t> &lhash_captured() const { return lh_.cap; }
 
   // ---- the drafter: the MTP layer (ModelOptions:mtp) or DFlash 2 (ModelOptions:dflash_dir) ----
   bool has_drafter() const { return mtp_ != nullptr || dflash_ != nullptr; }
@@ -792,6 +813,20 @@ class Model {
   std::vector<std::unique_ptr<Card>> cards_;
   StepProfile prof_;
   PfProfile pf_prof_;
+  struct LhState {  // lhash_on
+    int level = 0;
+    int64_t capture = -1;
+    std::vector<LhPoint> pts;
+    size_t flushed = 0;
+    std::vector<uint8_t> cap;
+    std::vector<uint64_t *> dev;
+    std::vector<size_t> used;
+    size_t cap_entries = 0;
+    bool overflow = false;
+  } lh_;
+  void lh_hash(int c, int layer, const char *op, int dtype, const void *p, size_t bytes, size_t row_bytes, int row0 = 0);
+  void lh_pages(int c, int layer, const char *op, const void *base, size_t page_bytes, const int32_t *table, int64_t lp0, int np);
+  void lh_flush();
   StepOptions sopt_;
   void apply_head(const StepOptions &o);  // StepOptions:head / head_tiles -> Head:set_mode
   double submit_ms_ = 0;

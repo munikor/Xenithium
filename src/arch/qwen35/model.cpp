@@ -2750,6 +2750,117 @@ int Model::snap_take() {
   return id;
 }
 
+// ---- diagnostics: lhash_on (the probe's XEN_P35_LAYER_HASH) ----
+void Model::lhash_on(int level, size_t mib) {
+  lh_.level = level;
+  if (level <= 0 || !lh_.dev.empty() || !mib) return;
+  lh_.cap_entries = mib << 17;
+  for (size_t c = 0; c < cards_.size(); ++c) {
+    void *p = fab_.alloc(c, lh_.cap_entries * 8);
+    cards_[c]->mem.push_back(p);
+    lh_.dev.push_back(static_cast<uint64_t *>(p));
+  }
+  lh_.used.assign(cards_.size(), 0);
+}
+
+void Model::lhash_begin(int64_t capture) {
+  for (size_t c = 0; c < cards_.size(); ++c) fab_.compute(c).wait_and_throw();
+  lh_.pts.clear();
+  lh_.flushed = 0;
+  lh_.capture = capture;
+  lh_.cap.clear();
+  lh_.overflow = false;
+  std::fill(lh_.used.begin(), lh_.used.end(), size_t{0});
+}
+
+namespace {
+constexpr size_t kLhBlk = 16384;
+inline uint64_t lh_mix(uint64_t h) {
+  h ^= h >> 33;
+  h *= 0xff51afd7ed558ccdull;
+  h ^= h >> 33;
+  return h;
+}
+}  // namespace
+
+void Model::lh_hash(int c, int layer, const char *op, int dtype, const void *p, size_t bytes, size_t row_bytes, int row0) {
+  if (lh_.level <= 0 || !p || !bytes) return;
+  const size_t n = (bytes + kLhBlk - 1) / kLhBlk;
+  size_t &u = lh_.used[static_cast<size_t>(c)];
+  if (u + n > lh_.cap_entries) {
+    if (!lh_.overflow) std::fprintf(stderr, "lhash: the chunk's hashes overflow %zu entries per card (raise XEN_P35_LAYER_HASH_MIB); points dropped\n", lh_.cap_entries);
+    lh_.overflow = true;
+    return;
+  }
+  LhPoint pt;
+  pt.pos = pos_, pt.layer = layer, pt.card = c, pt.op = op, pt.dtype = dtype, pt.row0 = row0;
+  pt.bytes = bytes, pt.row_bytes = row_bytes, pt.blk = kLhBlk, pt.n = n, pt.at = u;
+  u += n;
+  uint64_t *out = lh_.dev[static_cast<size_t>(c)] + pt.at;
+  const unsigned char *src = static_cast<const unsigned char *>(p);
+  const bool al = reinterpret_cast<uintptr_t>(p) % 4 == 0;
+  auto &q = fab_.compute(static_cast<size_t>(c));
+  q.parallel_for(sycl::range<1>(n), [=](sycl::id<1> id) {
+    const size_t b0 = id[0] * kLhBlk, e = b0 + kLhBlk < bytes ? b0 + kLhBlk : bytes;
+    uint64_t h = 0xcbf29ce484222325ull;
+    size_t i = b0;
+    if (al)
+      for (; i + 4 <= e; i += 4) h = (h ^ *reinterpret_cast<const uint32_t *>(src + i)) * 0x100000001b3ull;
+    for (; i < e; ++i) h = (h ^ src[i]) * 0x100000001b3ull;
+    out[id[0]] = lh_mix(h);
+  });
+  if (lh_.capture == static_cast<int64_t>(lh_.pts.size())) {  // in order behind the hash: the same bytes
+    lh_.cap.resize(bytes);
+    q.memcpy(lh_.cap.data(), p, bytes);
+  }
+  lh_.pts.push_back(std::move(pt));
+}
+
+void Model::lh_pages(int c, int layer, const char *op, const void *base, size_t page_bytes, const int32_t *table, int64_t lp0, int np) {
+  if (lh_.level <= 0 || !base || !table || !page_bytes || np <= 0) return;
+  const size_t n = static_cast<size_t>(np);
+  size_t &u = lh_.used[static_cast<size_t>(c)];
+  if (u + n > lh_.cap_entries) {
+    if (!lh_.overflow) std::fprintf(stderr, "lhash: the chunk's hashes overflow %zu entries per card (raise XEN_P35_LAYER_HASH_MIB); points dropped\n", lh_.cap_entries);
+    lh_.overflow = true;
+    return;
+  }
+  LhPoint pt;
+  pt.pos = pos_, pt.layer = layer, pt.card = c, pt.op = op, pt.dtype = 3, pt.row0 = -1, pt.page0 = lp0;
+  pt.bytes = n * page_bytes, pt.row_bytes = 0, pt.blk = page_bytes, pt.n = n, pt.at = u;
+  u += n;
+  uint64_t *out = lh_.dev[static_cast<size_t>(c)] + pt.at;
+  const unsigned char *src = static_cast<const unsigned char *>(base);
+  const bool al = reinterpret_cast<uintptr_t>(base) % 4 == 0 && page_bytes % 4 == 0;
+  const int32_t *tab = table + lp0;
+  fab_.compute(static_cast<size_t>(c)).parallel_for(sycl::range<1>(n), [=](sycl::id<1> id) {
+    const unsigned char *s = src + static_cast<size_t>(tab[id[0]]) * page_bytes;
+    uint64_t h = 0xcbf29ce484222325ull;
+    size_t i = 0;
+    if (al)
+      for (; i + 4 <= page_bytes; i += 4) h = (h ^ *reinterpret_cast<const uint32_t *>(s + i)) * 0x100000001b3ull;
+    for (; i < page_bytes; ++i) h = (h ^ s[i]) * 0x100000001b3ull;
+    out[id[0]] = lh_mix(h);
+  });
+  lh_.pts.push_back(std::move(pt));
+}
+
+void Model::lh_flush() {  // the queues drained: the chunk's hashes to the host
+  if (lh_.level <= 0) return;
+  std::vector<std::vector<uint64_t>> h(cards_.size());
+  for (size_t c = 0; c < cards_.size(); ++c) {
+    h[c].resize(lh_.used[c]);
+    if (lh_.used[c]) fab_.compute(c).memcpy(h[c].data(), lh_.dev[c], lh_.used[c] * 8).wait_and_throw();
+    lh_.used[c] = 0;
+  }
+  for (size_t i = lh_.flushed; i < lh_.pts.size(); ++i) {
+    LhPoint &pt = lh_.pts[i];
+    const auto &v = h[static_cast<size_t>(pt.card)];
+    pt.h.assign(v.begin() + static_cast<std::ptrdiff_t>(pt.at), v.begin() + static_cast<std::ptrdiff_t>(pt.at + pt.n));
+  }
+  lh_.flushed = lh_.pts.size();
+}
+
 // Layers [pf_.l, pf_.l + layers) of the started chunk (a call in parts; the embed with the first, the head and
 // the drafter KV with the last). Between parts every queue is drained and no split sum is pending, so decode steps of
 // OTHER slots may run (they share no buffer with the chunk's). Returns true when the chunk is done.
@@ -2845,12 +2956,35 @@ bool Model::pf_step(int layers) {
     }
   }
   mark(pf_prof_.embed);
+  if (lh_.level > 0)  // the embedded rows, and the slices' position / accept words as the kernels will read them (host copies above)
+    for (size_t c = 0; c < C; ++c) {
+      lh_hash(static_cast<int>(c), -1, "embed", 0, cards_[c]->pf_res, static_cast<size_t>(m) * H * 2, static_cast<size_t>(H) * 2);
+      lh_hash(static_cast<int>(c), -1, "pf.pos", 3, cards_[c]->pf_pos, static_cast<size_t>(S) * 4, 0);
+      lh_hash(static_cast<int>(c), -1, "pf.acc", 3, cards_[c]->pf_acc, static_cast<size_t>(S) * 4, 0);
+    }
   }
   std::vector<MlpWeights> mw(C);
   std::vector<const bf16 *> xs(C);
   k::GqaEvents ae;
   k::GdnEvents ge;
   const bool split = rows_mode && opt_.prefill_split && C == 2 && m >= kPfSplitMinRows;
+  // diagnostics (lhash_on): a summed [m][H] bf16 buffer's rows that are valid on card c (its own rows when split), and
+  // a norm's outputs (xn unless the norm wrote only its W4A8 codes; the codes and row-major scales with W4A8 on)
+  const int lh = lh_.level;
+  auto lh_rows = [&](size_t c, int l, const char *op, const bf16 *buf) {
+    int lo = 0, hi = m;
+    if (split) k::pair_split_owner_rows(static_cast<int>(c), m, &lo, &hi);
+    lh_hash(static_cast<int>(c), l, op, 0, buf + static_cast<size_t>(lo) * H, static_cast<size_t>(hi - lo) * H * 2, static_cast<size_t>(H) * 2, lo);
+  };
+  auto lh_norm = [&](size_t c, int l, bool post, bool codes_only) {
+    const Card &cd = *cards_[c];
+    const bool q8 = k::w4a16_pf_a8();
+    if (!(codes_only && q8)) lh_hash(static_cast<int>(c), l, post ? "post.xn" : "in.xn", 0, cd.pf_xn, static_cast<size_t>(m) * H * 2, static_cast<size_t>(H) * 2);
+    if (q8) {
+      lh_hash(static_cast<int>(c), l, post ? "post.xq" : "in.xq", 2, cd.pf_xq, static_cast<size_t>(m) * H, static_cast<size_t>(H));
+      lh_hash(static_cast<int>(c), l, post ? "post.xs" : "in.xs", 1, cd.pf_xs_rows, static_cast<size_t>(m) * (H / 128) * 4, static_cast<size_t>(H / 128) * 4);
+    }
+  };
   // the producers send the peer's rows on the side queue; the consumer (norm + its first GEMM) takes the peer's
   // rows late. Both from kSendMinRows.
   constexpr int kSendMinRows = 512;
@@ -2971,6 +3105,11 @@ bool Model::pf_step(int layers) {
         }
       }
     }
+    if (lh)  // layer l's input: the residual (layer l - 1's output) and its normed rows
+      for (size_t c = 0; c < C; ++c) {
+        lh_rows(c, l, "in.res", cards_[c]->pf_res);
+        if (lh == 1) lh_norm(c, l, false, full && rows_mode && !opt_.prefill_attn_slices && pf_codes_only(m) && !qsa_xn(l));
+      }
     stale = in_mode == PfNorm::owner;
     const PfNorm post_mode = mode_of(post_owner(l), stale);
     pend_seq_ = 0;
@@ -3037,6 +3176,30 @@ bool Model::pf_step(int layers) {
         if (c == 0) ae = e;
       }
       if (split) split_sum([&](int c) { return static_cast<const float *>(cards_[c]->pf_gqa.partial); }, &Card::pf_mix, send, post_mode != PfNorm::both);
+      if (lh)
+        for (size_t c = 0; c < C; ++c) {
+          Card &cd = *cards_[c];
+          if (lh == 1) {
+            const int ci = static_cast<int>(c);
+            const k::GqaShape ash = attn_.shape_of(ci, l);
+            const size_t qn = static_cast<size_t>(attn_.w[c][l].qkv.n), ok = static_cast<size_t>(ash.o_k()), M = static_cast<size_t>(m);
+            lh_hash(ci, l, "attn.qkv", 1, cd.pf_gqa.y, M * qn * 4, qn * 4);
+            lh_hash(ci, l, "attn.q", 0, cd.pf_gqa.q, M * ok * 2, ok * 2);
+            lh_hash(ci, l, "attn.o", 0, cd.pf_gqa.attn, M * ok * 2, ok * 2);
+            if (split) lh_hash(ci, l, "attn.part", 1, cd.pf_gqa.partial, M * H * 4, static_cast<size_t>(H) * 4);
+            // the chunk's KV pages as written (K codes and scales, V, V scales) and their key bounds
+            const k::GqaCache kc = kv_view(cd.kv[l], slot_);
+            const int64_t lp0 = pos_ / k::kQsaPage;
+            const int np = multi ? 0 : static_cast<int>((pos_ + m + k::kQsaPage - 1) / k::kQsaPage - lp0);
+            lh_pages(ci, l, "kv.k", kc.k, k::gqa_page_kv_bytes(ash), kc.pages, lp0, np);
+            lh_pages(ci, l, "kv.ks", kc.ks, k::gqa_page_scale_floats(ash) * 4, kc.pages, lp0, np);
+            lh_pages(ci, l, "kv.v", kc.v, k::gqa_page_v_bytes(ash), kc.pages, lp0, np);
+            lh_pages(ci, l, "kv.vs", kc.vs, k::gqa_page_vscale_floats(ash) * 4, kc.pages, lp0, np);
+            lh_pages(ci, l, "kv.kmin", kc.kmin, k::gqa_page_bound_bytes(ash) / 2, kc.pages, lp0, np);
+            lh_pages(ci, l, "kv.kmax", kc.kmax, k::gqa_page_bound_bytes(ash) / 2, kc.pages, lp0, np);
+          }
+          lh_rows(c, l, "attn.out", cd.pf_mix);
+        }
       if (pr) {  // after both cards submitted: the reduce waits on the peer
         for (size_t c = 0; c < C; ++c) fab_.compute(c).wait();
         const sycl::event ev[5] = {ae.qkv, ae.prep, ae.attn, ae.o, ae.reduce};
@@ -3118,6 +3281,24 @@ bool Model::pf_step(int layers) {
         if (c == 0) ge = e;
       }
       if (split) split_sum([&](int c) { return static_cast<const float *>(cards_[c]->pf_gdn.partial); }, &Card::pf_mix, send, post_mode != PfNorm::both);
+      if (lh)
+        for (size_t c = 0; c < C; ++c) {
+          Card &cd = *cards_[c];
+          if (lh == 1) {
+            const int ci = static_cast<int>(c);
+            const auto gs = gdn_.shape_of(ci);
+            const size_t zn = static_cast<size_t>(gdn_.w[c][l].qkvz.n), vw = static_cast<size_t>(gs.val_w()), M = static_cast<size_t>(m);
+            lh_hash(ci, l, "gdn.qkvz", 1, cd.pf_gdn.yq, M * zn * 4, zn * 4);
+            lh_hash(ci, l, "gdn.y", 0, cd.pf_gdn.y, M * vw * 2, vw * 2);
+            if (split) lh_hash(ci, l, "gdn.part", 1, cd.pf_gdn.partial, M * H * 4, static_cast<size_t>(H) * 4);
+            if (!multi) {  // the slot's state and conv window after the chunk
+              const k::GdnState g = gdn_view(cd.gdn[l], slot_);
+              lh_hash(ci, l, "gdn.S", 1, g.S, k::gdn_S_elems(gs) * 4, 0);
+              lh_hash(ci, l, "gdn.win", 0, g.win[gp], k::gdn_win_elems(gs) * 2, 0);
+            }
+          }
+          lh_rows(c, l, "gdn.out", cd.pf_mix);
+        }
       if (pr) {
         for (size_t c = 0; c < C; ++c) fab_.compute(c).wait();
         const sycl::event ev[3] = {ge.qkvz, ge.out, ge.reduce};
@@ -3140,6 +3321,11 @@ bool Model::pf_step(int layers) {
     }
     if (!pend_mid && post_mode != PfNorm::both) throw std::logic_error("qwen35 model: an owner's-rows norm without its pending sum");
     stale = post_mode == PfNorm::owner;
+    if (lh)  // the residual after the mixer and the MLP's normed input
+      for (size_t c = 0; c < C; ++c) {
+        lh_rows(c, l, "post.res", cards_[c]->pf_res);
+        if (lh == 1) lh_norm(c, l, true, !moe_l && mlp_ && !opt_.prefill_slices && pf_codes_only(m));
+      }
     // the next layer's input norm (this call) takes the MLP sum on the owner's rows when it runs there or restores
     const bool next_own = l + 1 < l1 && (stale || in_owner(l + 1));
     pend_seq_ = 0;
@@ -3190,6 +3376,13 @@ bool Model::pf_step(int layers) {
                                  static_cast<size_t>(rows[s]) * H * 2);
       }
     }
+    if (lh)
+      for (size_t c = 0; c < C; ++c) {
+        if (lh == 1 && split && !opt_.prefill_slices)
+          lh_hash(static_cast<int>(c), l, "mlp.part", 1, moe_l ? moe_->rows_part(static_cast<int>(c)) : mlp_->rows_part(static_cast<int>(c)),
+                  static_cast<size_t>(m) * H * 4, static_cast<size_t>(H) * 4);
+        lh_rows(c, l, "mlp.out", cards_[c]->pf_mlp);
+      }
     mark(pf_prof_.mlp);
   }
   pf_.l = l1;
@@ -3199,6 +3392,7 @@ bool Model::pf_step(int layers) {
       fab_.compute(c).wait_and_throw();
       if (cards_[c]->side) cards_[c]->side->wait_and_throw();
     }
+    lh_flush();
     pf_prof_.split += split_ms;
     return false;
   }
@@ -3278,6 +3472,7 @@ bool Model::pf_step(int layers) {
     fab_.compute(c).wait_and_throw();  // pos / acc host arrays live until here
     if (cards_[c]->side) cards_[c]->side->wait_and_throw();
   }
+  lh_flush();
   mark(pf_prof_.head);
   pf_prof_.split += split_ms;
   if (snap >= 0 && cfg_.flint) {  // arch flint: the ring windows at snap (the rings still hold them: ring_rows_ >= the chunk)
@@ -3490,6 +3685,7 @@ void Model::pf_tail_many(double split_ms) {
     fab_.compute(c).wait_and_throw();  // pos / acc host arrays live until here
     if (cards_[c]->side) cards_[c]->side->wait_and_throw();
   }
+  lh_flush();
   pf_prof_.split += split_ms;
   for (int i = 0; i < K; ++i) {  // the GDN committed every row: the next step replays none
     const auto &sg = pf_.segs[static_cast<size_t>(i)];
