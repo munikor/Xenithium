@@ -39,7 +39,7 @@ xenithium-server --model ~/models/swift15-27b-int4-baked --tp 2 --card 0 --slots
   --prefill-dense w8a8-row --prefill-merge 16 --prefill-cold-stage 16 --prefill-stall-ms 100 \
   --prefill-part-ms -1 --prefill-short 32 --attn-tail 2 --attn-select 0 \
   --lm-head auto --lm-head-tiles 32 --draft-head auto --w4-items 1024 --select-heads auto \
-  --kv-lend on --kv-lend-keep 32768 --kv-lend-park-s 300 --kv-lend-pressure kv --kv-lend-grace-s 60 \
+  --kv-lend on --kv-lend-keep 32768 --kv-lend-park-s 3600 --kv-lend-pressure kv --kv-lend-grace-s 60 \
   --prefix-cache 1 --prefix-cache-gib 5 --prefix-mark-min 2048 --prefix-live 0 \
   --yarn-tiers off --sample-threads 8 --max-queue 0 --queue-policy fifo --idle-timeout 3600
 ```
