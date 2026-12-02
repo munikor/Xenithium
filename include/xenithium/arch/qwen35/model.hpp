@@ -794,8 +794,10 @@ class Model {
   std::vector<int64_t> qsa_covered_;  // contiguous logical token count; -1 means disabled/incomplete
   std::vector<int32_t> qsa_delta_dev_;  // each slot's rope delta as the selector's cards hold it
   std::vector<int32_t> pf_thw_host_;  // the chunk's M-RoPE (t, h, w) per row, beside pf_rope_host_
-  // the selector follows M-RoPE positions (images); a YaRN tier's delta still disables it
-  bool qsa_rope_ok(int64_t delta) const { return delta == 0 || tier_limit_.size() <= 1; }
+  // The selector follows a slot's rope delta (M-RoPE after an image) unless YaRN tiers are on: there a delta points the
+  // text at another tier's rows of the attention's rope table, rows the selector's own table does not have.
+  bool qsa_follows_rope_delta() const { return tier_limit_.size() <= 1; }
+  bool qsa_rope_ok(int64_t delta) const { return delta == 0 || qsa_follows_rope_delta(); }
   void qsa_sync_delta(int slot, int64_t delta);  // the selector cards' copy of a slot's delta
   int64_t pf_delta_before_ = 0;  // the single-sequence prefill's delta before its chunk (pf_rope_rows moves it)
   void qsa_invalidate_snapshots(int slot,int64_t retained=-1);

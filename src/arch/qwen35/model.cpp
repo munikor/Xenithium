@@ -2936,11 +2936,11 @@ bool Model::pf_step(int layers) {
   if(trained_qsa3_) {
     if(multi) {
       for(const auto &sg:pf_.segs) {
-        if((sg.rope && !qsa_rope_ok(1)) || qsa_covered_[sg.slot]!=sg.pos) qsa_covered_[sg.slot]=-1;
+        if((sg.rope && !qsa_follows_rope_delta()) || qsa_covered_[sg.slot]!=sg.pos) qsa_covered_[sg.slot]=-1;
         if(qsa_covered_[sg.slot]>=0) qsa_sync_delta(sg.slot,seqs_[static_cast<size_t>(sg.slot)].rope_delta);  // (text: unchanged)
       }
     } else {
-      if((pf_.rope_rows && !qsa_rope_ok(1)) || qsa_covered_[slot_]!=pos_) qsa_covered_[slot_]=-1;
+      if((pf_.rope_rows && !qsa_follows_rope_delta()) || qsa_covered_[slot_]!=pos_) qsa_covered_[slot_]=-1;
       // the chunk's own rows carry their (t, h, w); the delta from before it rotates an open block's earlier text row.
       // The next step loads the delta past the chunk.
       if(qsa_covered_[slot_]>=0) qsa_sync_delta(slot_,pf_delta_before_);
