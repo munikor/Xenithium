@@ -962,6 +962,32 @@ const char *brief_of(std::string_view key) {
        "\n"
        "Gives: + time to first token of the next turn.\n"
        "Takes: - bit-exactness: late tokens may differ slightly from a cache-free run."},
+      {"XEN_PC_MARK_LAST",
+       "Prefix cache policy. The last aligned prompt-call end of a chat prompt, where the next turn resumes, becomes a protected snapshot (a mark) too; without it that snapshot stays plain, and once the store is full of marks a plain snapshot is not kept at all.\n"
+       "\n"
+       "`1`  mark it\n"
+       "`0`  off (the default)\n"
+       "\n"
+       "Gives (1): + time to first token of the next turns when the store is smaller than the conversations need.\n"
+       "Takes (1): - with a draft model and without XEN_PC_SLOT_RESERVE, fewer cache hits. Use the two together.\n"
+       "Needs: the prefix cache. Output: the same as without the cache; no call boundary moves."},
+      {"XEN_PC_SLOT_RESERVE",
+       "Prefix cache policy. Each slot keeps its newest snapshot that its next turn can continue from against the other slots' snapshots; the store's least-recently-used rule runs over the rest.\n"
+       "\n"
+       "`1`  keep one per slot\n"
+       "`0`  off (the default)\n"
+       "\n"
+       "Gives (1): + time to first token of the next turns when several conversations share a small store.\n"
+       "Takes (1): - a slot that finds the store full of other slots' kept snapshots saves none.\n"
+       "Needs: the prefix cache. Output: the same as without the cache."},
+      {"XEN_PC_FORK_UNSHARED",
+       "Prefix cache policy. A snapshot that continues in another slot of a model that shares the pages below the snapshot (Qwen3.8-27B) reserves only the KV pages past it, after the fork. Without it the whole prompt is reserved first and the shared part given back, a transient that can evict parked conversations or turn the fork into a full prompt read when the KV pool is tight.\n"
+       "\n"
+       "`1`  reserve after the fork\n"
+       "`0`  off (the default)\n"
+       "\n"
+       "Gives (1): + cache hits on a tight KV pool.\n"
+       "Needs: the prefix cache. Output: the same as without the cache."},
       {"XEN_WARMUP",
        "Runs a few scratch requests after loading, before accepting traffic, so the first real request is not slower.\n"
        "\n"
@@ -1185,6 +1211,25 @@ const char *brief_of(std::string_view key) {
        "Takes (1): - a copy of the summaries on the card at each such resume.\n"
        "Needs: XEN_QSA_RESIDENT_SNAPSHOTS 1.\n"
        "Output: differs from full attention, like every selected step."},
+      {"XEN_QSA_RESIDENT_KEEP",
+       "A prompt call cancelled or preempted between its parts, and a resume from a snapshot without summaries, drop the summaries' proof of the slot's snapshots. With this only the snapshots above the position the slot writes from lose it; below it nothing was written, so they still hold.\n"
+       "\n"
+       "`1`  keep the snapshots below (the default)\n"
+       "`0`  drop them all\n"
+       "\n"
+       "Gives (1): + decode speed after a cancel, instead of reading the full context for the rest of the conversation.\n"
+       "Takes (1): nothing.\n"
+       "Needs: XEN_QSA_RESIDENT_SNAPSHOTS 1.\n"
+       "Output: differs from full attention, like every selected step."},
+      {"XEN_QSA_TRACK_SHORT",
+       "A new prompt of any length starts the scorer's block summaries at token zero. Without it only prompts past 8,192 tokens do, and a conversation that started shorter reads the full context at any length later.\n"
+       "\n"
+       "`1`  every new prompt (the default)\n"
+       "`0`  only prompts past 8,192 tokens\n"
+       "\n"
+       "Gives (1): + decode speed once a conversation that started short grows past 8,192 tokens.\n"
+       "Takes (1): - the summaries are built for short prompts too. Reading below 8,192 tokens stays the full context.\n"
+       "Output: differs from full attention past 8,192 tokens, like every selected step."},
       {"XEN_TRAINED_QSA_DECODE_MIN_POS",
        "The context position below which every step reads the full context, on top of the fixed 8,192-token threshold (the higher of the two applies).\n"
        "\n"
@@ -1258,6 +1303,14 @@ const char *brief_of(std::string_view key) {
        "Output: the same."},
       {"XEN_REQ_LOG",
        "Diagnostic: one `REQ_DONE` log line per finished request with its slot, prompt and cached tokens, tokens generated, time to first token, decode time and speed, verifier steps and tokens per step, the average number of streams beside it, and why it finished.\n"
+       "\n"
+       "Takes: nothing measurable (one line per request)."},
+      {"XEN_TOOL_PARSE_LOG",
+       "Diagnostic for tool calls: one `TOOL_PARSE_MISS` log line per finished reply of a request with tools that returned no call although its text looks like one, and one `TOOL_PARSE_RECOVERED` line when a call was read from a malformed form. Each line names the reason and carries the last 600 bytes of the generated text.\n"
+       "\n"
+       "Takes: nothing measurable. The log holds part of the replies."},
+      {"XEN_PC_LCP_LOG",
+       "Diagnostic for the prefix cache: one log line per request placement with every slot's common prefix with the prompt and its snapshots. Tells an evicted snapshot from a prompt that differs earlier.\n"
        "\n"
        "Takes: nothing measurable (one line per request)."},
       {"XEN_DEPTH_TRACE",
@@ -1950,6 +2003,14 @@ std::vector<Spec> schema() {
   {
     add("XEN_PREFIX_LIVE", "Prefix cache live resumes", pf, Kind::Bool);
   }
+  // The snapshot policy switches the server reads itself (core::BatchConfig::prefix_mark_last ...).
+  for (const auto &[key, label] : {std::pair{"XEN_PC_MARK_LAST", "Prefix cache mark the resume point"},
+                                   std::pair{"XEN_PC_SLOT_RESERVE", "Prefix cache one snapshot per slot"},
+                                   std::pair{"XEN_PC_FORK_UNSHARED", "Prefix cache reserve after a fork"}}) {
+    auto &s = add(key, label, pf, Kind::Bool);
+    s.diag = true;
+    s.allow_empty = true;
+  }
   {
     auto &s = add("XEN_MAX_QUEUE", "Max queued requests", q, Kind::Int);
     s.lo = 0;
@@ -2145,6 +2206,20 @@ std::vector<Spec> schema() {
     s.scope = Scope::Qwen35;
     s.allow_empty = true;
   }
+  {  // on when unset: a Choice, so the empty value reads as on (a Bool shows it as off)
+    auto &s = add("XEN_QSA_RESIDENT_KEEP", "Keep selection history after a cancel", tq, Kind::Choice);
+    s.diag = true;
+    s.scope = Scope::Qwen35;
+    s.choices = {"", "1", "0"};
+    s.names = {{"", "on (default)"}, {"1", "on"}, {"0", "off"}};
+  }
+  {  // on when unset, as above
+    auto &s = add("XEN_QSA_TRACK_SHORT", "Selection history for short prompts", tq, Kind::Choice);
+    s.diag = true;
+    s.scope = Scope::Qwen35;
+    s.choices = {"", "1", "0"};
+    s.names = {{"", "on (default)"}, {"1", "on"}, {"0", "off"}};
+  }
   {
     auto &s = add("XEN_TRAINED_QSA_DECODE_MIN_POS", "Selection starts at position", tq, Kind::Int);
     s.diag = true;
@@ -2203,6 +2278,16 @@ std::vector<Spec> schema() {
   }
   {
     auto &s = add("XEN_REQ_LOG", "Request log", dg, Kind::Bool);
+    s.diag = true;
+    s.allow_empty = true;
+  }
+  {
+    auto &s = add("XEN_TOOL_PARSE_LOG", "Tool call parse log", dg, Kind::Bool);
+    s.diag = true;
+    s.allow_empty = true;
+  }
+  {
+    auto &s = add("XEN_PC_LCP_LOG", "Prefix cache placement log", dg, Kind::Bool);
     s.diag = true;
     s.allow_empty = true;
   }
@@ -2572,7 +2657,8 @@ namespace {
 bool trained_qsa_key(std::string_view key) {
   static const char *const keys[] = {"XEN_TRAINED_QSA_DELTA_DIR", "XEN_TRAINED_QSA_TILED_SCORE",
                                      "XEN_TRAINED_QSA_POOL_FP16", "XEN_TRAINED_QSA_TREE", "XEN_QSA_XMX_SCORE", "XEN_QSA_GATHER",
-                                     "XEN_QSA_RESIDENT_SNAPSHOTS", "XEN_QSA_RESIDENT_FORK_COPY", "XEN_TRAINED_QSA_DECODE_MIN_POS",
+                                     "XEN_QSA_RESIDENT_SNAPSHOTS", "XEN_QSA_RESIDENT_FORK_COPY", "XEN_QSA_RESIDENT_KEEP", "XEN_QSA_TRACK_SHORT",
+                                     "XEN_TRAINED_QSA_DECODE_MIN_POS",
                                      "XEN_TRAINED_QSA_PREFILL_XMX", "XEN_TRAINED_QSA_PREFILL_MIN_POS", "XEN_TRAINED_QSA_PREFILL_4SLOT_SINGLE_SEG",
                                      "XEN_TRAINED_QSA_PREFILL_MERGED", "XEN_PF_SUBTILE_SKIP", "XEN_TRAINED_QSA_SHARE_SCRATCH",
                                      "XEN_TRAINED_QSA_STREAM_PROJECTION", "XEN_QSA_TRIAL_ROUTE_LOG", "XEN_QSA_PACK_CHECK", "XEN_QSA_SCORE_CHECK"};
@@ -2592,7 +2678,7 @@ std::string trained_qsa_unused(const std::string &key, Get v) {
   if (key == "XEN_QSA_XMX_SCORE" && !on("XEN_TRAINED_QSA_POOL_FP16")) return "needs FP16 summaries (XEN_TRAINED_QSA_POOL_FP16 1)";
   if (key == "XEN_QSA_SCORE_CHECK" && (!on("XEN_QSA_XMX_SCORE") || !on("XEN_TRAINED_QSA_POOL_FP16"))) return "needs the XMX scorer (XEN_QSA_XMX_SCORE 1, FP16 summaries)";
   if (key == "XEN_QSA_RESIDENT_SNAPSHOTS" && v("XEN_PREFIX_CACHE") != "1") return "needs the prefix cache (XEN_PREFIX_CACHE 1)";
-  if (key == "XEN_QSA_RESIDENT_FORK_COPY" && !on("XEN_QSA_RESIDENT_SNAPSHOTS")) return "needs XEN_QSA_RESIDENT_SNAPSHOTS 1";
+  if ((key == "XEN_QSA_RESIDENT_FORK_COPY" || key == "XEN_QSA_RESIDENT_KEEP") && !on("XEN_QSA_RESIDENT_SNAPSHOTS")) return "needs XEN_QSA_RESIDENT_SNAPSHOTS 1";
   if (key == "XEN_TRAINED_QSA_PREFILL_XMX" && !v("XEN_PREFILL_SELECT").empty() && v("XEN_PREFILL_SELECT") != "0")
     return "off while the long-prompt page selection is on (XEN_PREFILL_SELECT)";
   if ((key == "XEN_TRAINED_QSA_PREFILL_MIN_POS" || key == "XEN_TRAINED_QSA_PREFILL_4SLOT_SINGLE_SEG" || key == "XEN_PF_SUBTILE_SKIP") &&
@@ -2715,7 +2801,8 @@ std::string unused_reason(const Spec &s, std::string_view arch, const Values &va
     return "qwen38: only with a prefill chunk of 2,048+";
   if (s.key == "XEN_LM_HEAD_TILES" && v("XEN_LM_HEAD") != "int4-rescore" && v("XEN_LM_HEAD") != "auto") return "only with lm_head int4-rescore (or auto on a two-head directory)";
   if (s.key == "XEN_DRAFT_HEAD" && v("XEN_DRAFTER") != "1") return "needs the checkpoint drafter on";
-  if ((s.key == "XEN_PREFIX_CACHE_GIB" || s.key == "XEN_PREFIX_MARK_MIN" || s.key == "XEN_PREFIX_LIVE") && v("XEN_PREFIX_CACHE") != "1")
+  if ((s.key == "XEN_PREFIX_CACHE_GIB" || s.key == "XEN_PREFIX_MARK_MIN" || s.key == "XEN_PREFIX_LIVE" || s.key.rfind("XEN_PC_", 0) == 0) &&
+      v("XEN_PREFIX_CACHE") != "1")
     return "needs the prefix cache on";
   if (s.key == "XEN_RESERVE" && (arch == "qwen35" || arch == "llama" || arch == "flint") && v("XEN_KV_POOL_TOKENS") != "auto")
     return "qwen35 / llama / flint read it only with an auto KV pool";

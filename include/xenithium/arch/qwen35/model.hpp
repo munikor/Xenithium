@@ -421,6 +421,10 @@ class Model {
   void snap_fork(int dst, int src, int id);
   void snap_free(int id);
   void snap_sync();  // every snapshot's host copy done (they run beside the calls; probes time them)
+  bool kv_fork_shares() const;  // snap_fork shares the pages below the snapshot (StepModel::kv_fork_shares)
+  // Trained-QSA residency (StepModel::prefix_tracked): continuing the slot from snapshot id (-1: its live state) keeps the
+  // selector's index complete. Without a trained bank: true.
+  bool prefix_tracked(int slot, int id) const;
   // A snapshot from inside a prefill call. snap_arm(slot, pos): the slot's next prefill call (prefill /
   // prefill_begin; its chunk must hold pos strictly inside, pos a multiple of 64, the call on the many-row path with the
   // chunked GDN scan) also captures the state at pos into a device buffer of its own: the GDN S and window there (the scan
