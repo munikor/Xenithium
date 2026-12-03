@@ -359,7 +359,8 @@ struct BatchConfig {
   // A parked sequence's live state after its decode steps is a valid continuation, but its output rows were computed by
   // decode steps where the run without the cache prefills them: other last bits, so a reply can differ from the cold
   // run's. false = a request continues from the snapshot at its previous prompt's mark instead and prefills
-  // the reply again (results identical to the run without the cache); true = no reply re-prefill.
+  // the reply again (results identical to the run without the cache); true = no reply re-prefill, and the live state
+  // continues a prompt however few rows follow it (no snap_align rule for it: its numerics are not a cold prefill's).
   bool prefix_live = false;
   // Snapshot policy switches (all off = the policy above, bit for bit; the server takes them from XEN_PC_*).
   // See pc_cut / pc_free_one / place.

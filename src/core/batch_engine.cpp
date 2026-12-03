@@ -1762,12 +1762,15 @@ BatchEngine::PcCand BatchEngine::pc_find(const std::vector<int32_t> &T, int tier
     const int64_t L = b ? lcp2(T, b->prompt.data(), b->prompt_len, b->out) : lcp2(T, c.hist.data(), c.hist.size(), {});
     // the calls from R keep a cold prefill's numerics (pf_call_rows) unless fewer than snap_align rows are left and
     // the cold run's last call does not start at R
-    auto usable = [&](int64_t R) {
-      return R >= cfg_.prefix_min_tokens && R < TN && (strict ? R < L : R <= L) && (TN - R >= al || R == (TN - 1) / chunk * chunk);
-    };
+    auto continues = [&](int64_t R) { return R >= cfg_.prefix_min_tokens && R < TN && (strict ? R < L : R <= L); };
+    auto usable = [&](int64_t R) { return continues(R) && (TN - R >= al || R == (TN - 1) / chunk * chunk); };
+    // prefix_live gives up a cold prefill's numerics for the live state already (its rows past the prompt came from
+    // decode steps), so it continues a prompt however few rows follow it; refusing a short follow-up turn re-reads
+    // it from an older snapshot, or from position 0 once a full store has given the slot's snapshots up
+    auto live_usable = [&](int64_t R) { return cfg_.prefix_live ? continues(R) : usable(R); };
     // ties: a parked slot's live state (nothing to copy), then its snapshot, then a running slot's snapshot
     auto better = [&](int64_t R, int rank) { return best.src < 0 || R > best.R || (R == best.R && rank > best.rank); };
-    if (!b && c.live >= 0 && usable(c.live) && better(c.live, 2)) best = {s, c.live, -1, 2};
+    if (!b && c.live >= 0 && live_usable(c.live) && better(c.live, 2)) best = {s, c.live, -1, 2};
     for (size_t k = c.snaps.size(); k-- > 0;)
       if (usable(c.snaps[k].pos)) {
         if (better(c.snaps[k].pos, b ? 0 : 1)) best = {s, c.snaps[k].pos, static_cast<int>(k), b ? 0 : 1};

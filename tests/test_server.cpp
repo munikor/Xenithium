@@ -4659,6 +4659,53 @@ void test_prefix_cache() {
     expect(h1 == 0 && st.prefix_hits > 0 && st.prefix_hits < 100 && c.toks[1] == c.toks[2] && c.toks[1] == c.toks[3] && fm.errors == 0,
            "prefix cache: a prompt-logprobs request starts cold (" + std::to_string(st.prefix_hits) + " hit tokens from the third request only)");
   }
+  for (const int depth : {0, 3}) {  // a follow-up that adds fewer than snap_align rows past the parked slot's live state
+    struct Short {
+      int resumes = 0, errors = 0;
+      uint64_t hits = 0;
+      std::vector<int32_t> second;
+    };
+    auto run = [&](bool cache, bool live) {
+      FakeModel fm(2, 1024, 16, kVocab);
+      fm.align = 16;
+      fm.depth = depth;
+      fm.snap_cap = 16;
+      core::BatchConfig bc;
+      bc.eos_ids = {0};
+      bc.log_interval_s = 0;
+      bc.prefix_cache = cache;
+      bc.prefix_min_tokens = 16;
+      bc.prefix_mark_min = 16;
+      bc.prefix_live = live;
+      core::BatchEngine e(fm, bc);
+      Collect c;
+      e.start(&c);
+      core::SamplingParams p;
+      p.temperature = 0;
+      p.ignore_eos = true;
+      p.max_tokens = 12;
+      auto pr = prompt_of(6, 90);
+      p.prefix_mark = static_cast<int32_t>(pr.size()) - 3;
+      e.submit(1, pr, p);
+      c.wait(1);
+      pr.insert(pr.end(), c.toks[1].begin(), c.toks[1].end());
+      const auto add = prompt_of(77, 5);  // with the reply's last token: 6 rows past the live state, under 16
+      pr.insert(pr.end(), add.begin(), add.end());
+      p.prefix_mark = static_cast<int32_t>(pr.size()) - 3;
+      e.submit(2, pr, p);
+      c.wait(2);
+      e.stop();
+      return Short{fm.resumes, fm.errors, e.stats().prefix_hits, c.toks[2]};
+    };
+    const std::string tag = std::string("prefix cache (a short follow-up") + (depth > 0 ? ", drafter" : "") + "): ";
+    const Short cold = run(false, false), live = run(true, true), exact = run(true, false);
+    // prefix_live gives up a cold prefill's numerics for the live state already: it continues the short tail
+    expect(live.resumes == 1 && live.second == cold.second && live.errors == 0,
+           tag + "live resumes continue the live state (" + std::to_string(live.resumes) + " resumes, " + std::to_string(live.hits) + " hit tokens)");
+    // without it the live state (decode rows) is no continuation: the snapshot at the first prompt's mark is
+    expect(exact.resumes == 0 && exact.hits > 0 && exact.second == cold.second && exact.errors == 0,
+           tag + "without live resumes the mark's snapshot continues it (" + std::to_string(exact.hits) + " hit tokens)");
+  }
   {  // a request cancelled inside a prefill call in parts: its slot's live state is never resumed; the same prompt again
      // continues from the snapshots of its earlier calls (or cold) and gives the uncancelled output
     auto make = [&](FakeModel &fm, core::BatchConfig &bc) {
