@@ -213,15 +213,19 @@ void test_catalog(const std::string &root) {
            "kv_delta_text: a value's pool against the current one");
   }
   Values dv = defaults_of(cat);
-  {  // the prefix cache's policy switches and placement log wait for the cache; the tool call log applies everywhere
+  {  // the prefix cache's policy settings and placement log wait for the cache; the tool call log applies everywhere
     Values pc_on = dv, pc_off = dv;
     pc_on["XEN_PREFIX_CACHE"] = "1", pc_off["XEN_PREFIX_CACHE"] = "0";
     bool waits = true;
     for (const char *k : {"XEN_PC_MARK_LAST", "XEN_PC_SLOT_RESERVE", "XEN_PC_FORK_UNSHARED", "XEN_PC_LCP_LOG"}) {
       const Spec *x = cat.find(k);
-      waits = waits && x && x->known && x->diag && x->in_docs && unused_reason(*x, "qwen35", pc_on).empty() && !unused_reason(*x, "qwen35", pc_off).empty();
+      waits = waits && x && x->known && x->in_docs && unused_reason(*x, "qwen35", pc_on).empty() && !unused_reason(*x, "qwen35", pc_off).empty();
     }
-    expect(waits, "XEN_PC_*: known, server-read, documented; shown only with the prefix cache on");
+    expect(waits, "XEN_PC_*: known, documented; shown only with the prefix cache on");
+    const Spec *ml = cat.find("XEN_PC_MARK_LAST"), *sr = cat.find("XEN_PC_SLOT_RESERVE"), *fu = cat.find("XEN_PC_FORK_UNSHARED"), *lcp = cat.find("XEN_PC_LCP_LOG");
+    expect(ml && sr && fu && lcp && !ml->diag && ml->def == "1" && ml->flag == "--pc-mark-last" && !sr->diag && sr->def == "1" && sr->flag == "--pc-slot-reserve" &&
+               fu->diag && lcp->diag,
+           "XEN_PC_MARK_LAST / XEN_PC_SLOT_RESERVE: server flags, on by default; XEN_PC_FORK_UNSHARED / XEN_PC_LCP_LOG: switches the server reads");
     const Spec *tpl = cat.find("XEN_TOOL_PARSE_LOG");
     expect(tpl && tpl->known && tpl->diag && tpl->in_docs && unused_reason(*tpl, "qwen38", dv).empty() && unused_reason(*tpl, "qwen35", dv).empty(),
            "XEN_TOOL_PARSE_LOG: a documented diagnostic for every arch");

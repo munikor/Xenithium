@@ -965,17 +965,17 @@ const char *brief_of(std::string_view key) {
       {"XEN_PC_MARK_LAST",
        "Prefix cache policy. The last aligned prompt-call end of a chat prompt, where the next turn resumes, becomes a protected snapshot (a mark) too; without it that snapshot stays plain, and once the store is full of marks a plain snapshot is not kept at all.\n"
        "\n"
-       "`1`  mark it\n"
-       "`0`  off (the default)\n"
+       "`1`  mark it (the default)\n"
+       "`0`  off: the plain store\n"
        "\n"
-       "Gives (1): + time to first token of the next turns when the store is smaller than the conversations need.\n"
+       "Gives (1): + time to first token of the next turns when the store is smaller than the conversations need (many agents, or a draft model whose snapshots are larger).\n"
        "Takes (1): - with a draft model and without XEN_PC_SLOT_RESERVE, fewer cache hits. Use the two together.\n"
        "Needs: the prefix cache. Output: the same as without the cache; no call boundary moves."},
       {"XEN_PC_SLOT_RESERVE",
        "Prefix cache policy. Each slot keeps its newest snapshot that its next turn can continue from against the other slots' snapshots; the store's least-recently-used rule runs over the rest.\n"
        "\n"
-       "`1`  keep one per slot\n"
-       "`0`  off (the default)\n"
+       "`1`  keep one per slot (the default)\n"
+       "`0`  off: the plain store\n"
        "\n"
        "Gives (1): + time to first token of the next turns when several conversations share a small store.\n"
        "Takes (1): - a slot that finds the store full of other slots' kept snapshots saves none.\n"
@@ -2014,11 +2014,10 @@ std::vector<Spec> schema() {
   {
     add("XEN_PREFIX_LIVE", "Prefix cache live resumes", pf, Kind::Bool);
   }
-  // The snapshot policy switches the server reads itself (core::BatchConfig::prefix_mark_last ...).
-  for (const auto &[key, label] : {std::pair{"XEN_PC_MARK_LAST", "Prefix cache mark the resume point"},
-                                   std::pair{"XEN_PC_SLOT_RESERVE", "Prefix cache one snapshot per slot"},
-                                   std::pair{"XEN_PC_FORK_UNSHARED", "Prefix cache reserve after a fork"}}) {
-    auto &s = add(key, label, pf, Kind::Bool);
+  add("XEN_PC_MARK_LAST", "Prefix cache mark the resume point", pf, Kind::Bool);
+  add("XEN_PC_SLOT_RESERVE", "Prefix cache one snapshot per slot", pf, Kind::Bool);
+  {  // a snapshot policy switch the server reads itself (core::BatchConfig::prefix_fork_unshared)
+    auto &s = add("XEN_PC_FORK_UNSHARED", "Prefix cache reserve after a fork", pf, Kind::Bool);
     s.diag = true;
     s.allow_empty = true;
   }

@@ -362,8 +362,9 @@ struct BatchConfig {
   // the reply again (results identical to the run without the cache); true = no reply re-prefill, and the live state
   // continues a prompt however few rows follow it (no snap_align rule for it: its numerics are not a cold prefill's).
   bool prefix_live = false;
-  // Snapshot policy switches (all off = the policy above, bit for bit; the server takes them from XEN_PC_*).
-  // See pc_cut / pc_free_one / place.
+  // Snapshot policy switches (all off = the policy above, bit for bit). The server turns prefix_mark_last and
+  // prefix_slot_reserve on unless told otherwise (serve::Options::pc_mark_last / pc_slot_reserve) and takes
+  // prefix_fork_unshared from XEN_PC_FORK_UNSHARED. See pc_cut / pc_free_one / place.
   // prefix_mark_last (XEN_PC_MARK_LAST=1): the mark's own aligned position is the request's cut also when it is the cold
   // run's last call start (the prompt ends less than snap_align after it), and the snapshot at the prompt's last aligned
   // call end is a mark too. Today's rule keeps snap_align rows after a cut, so with snap_align == prefill_chunk the cut
