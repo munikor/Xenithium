@@ -1,8 +1,9 @@
 <div align="center">
 
-<img src="media/logo.svg" alt="Xenithium logo" width="420" />
 
-<h1>Xenithium (Ξ)</h1>
+<h1>
+    <img src="media/logo.svg" alt="Xenithium" width="420" />
+</h1>
 
 <p><strong>Run local LLMs on Intel® Arc™ Pro B70, B65, and B60 GPUs</strong><br>
 Xenithium is a Linux C++20 inference engine and OpenAI-compatible server, with 1-, 2-, and 4-GPU performance results on Arc Pro B70.</p>
@@ -72,7 +73,6 @@ docker compose up -d server
 ## 📊 Performance Benchmarks
 
 > **Benchmark Environment:** Runs conducted using `xenithium-bench` against a live server on a dedicated host equipped with **4x Intel® Arc™ Pro B70**, power-capped to **220 W per card**.<br>
-> The standard suite measures real-world performance using a weighted distribution: *Code (30%)*, *Reasoning (20%)*, *Prose (15%)*, *JSON (15%)*, *Edits (10%)*, and *Summaries (10%)*.
 
 Decode and throughput rates are in tokens/s; prefill and long-context values are shown in the order listed in their column headers. TTFT is in seconds.
 
