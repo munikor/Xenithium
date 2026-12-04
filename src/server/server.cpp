@@ -340,7 +340,11 @@ struct Server::Impl final : core::EventSink {
     bool token_ids = false;  // return_tokens_as_token_ids: logprob tokens as "token_id:N"
     std::string lp_tokens, lp_values, lp_top, lp_offsets;  // completions, comma-joined JSON items
     std::string lp_content;  // chat: comma-joined content entries
-    explicit Choice(const text::Tokenizer& tok) : detok(tok, true) {}
+    // Chat needs the special tokens in the parser stream: </think> is token 248069 in this
+    // checkpoint and the output parser ends the reasoning block on it. Skipping specials here
+    // drops that tag before the parser sees it, so every thinking-on turn came back as
+    // reasoning-only with an empty `content`. The parser drops the other specials itself.
+    explicit Choice(const text::Tokenizer& tok, bool skip_special = true) : detok(tok, skip_special) {}
   };
 
   struct Gen {
@@ -1746,7 +1750,7 @@ struct Server::Impl final : core::EventSink {
     Gen* gp = g.get();
     gens.emplace(gp->id, std::move(g));
     for (int i = 0; i < n; ++i) {
-      auto ch = std::make_unique<Choice>(tok);
+      auto ch = std::make_unique<Choice>(tok, !chat);
       ch->engine_id = ++next_id;
       ch->stop = text::StopMatcher(p.stops);
       if (chat)
