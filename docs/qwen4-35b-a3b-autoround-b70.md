@@ -96,6 +96,8 @@ XEN_DRAFTER_INT4=0
 XEN_SAMPLE_THREADS=8
 XEN_PREFILL_WIRE=auto
 XEN_PREFILL_ATTN=auto
+# clients that send no chat_template_kwargs get a visible answer instead of an empty `content`
+XEN_THINKING_DEFAULT=off
 ```
 
 ```bash
@@ -132,6 +134,7 @@ Three behaviours of this checkpoint that cost real debugging time:
 | **The served id is the directory name** | Rename the folder and the id changes. A client pinned to `qwen4-35b-a3b-autoround` gets `The model ... does not exist` — check `/v1/models` after every rename or rebake. |
 | **Thinking ON suppresses tool calling** | Measured with a single tool: `reasoning_effort: low` → `finish=stop, tool_calls=0`; default → `tool_calls=0`; `chat_template_kwargs {"enable_thinking": false}` → `finish=tool_calls, tool_calls=1`. Any structured-output / function-calling client must run this bake with **thinking off**, or the parser receives nothing and the app silently degrades to free text. |
 | **`content` is empty while thinking** | The whole turn lands in `message.reasoning`. Either send `enable_thinking: false`, or bridge `reasoning` → `content` client-side. |
+| **A plain chat client shows a blank reply** | It sends no `chat_template_kwargs`, and the template's default is thinking **on** — so the turn lands in `reasoning` and `content` stays empty. `XEN_THINKING_DEFAULT=off` fills that default server-side (an explicit `enable_thinking` / `reasoning_effort` still wins); without it, every client has to send the kwarg itself. |
 
 `reasoning_effort` accepts `xhigh`, `high`, `low`, `off` — there is no `medium` and no `none`, and `off` conflicts with
 `enable_thinking: true`.
