@@ -116,7 +116,7 @@ DFlashConfig DFlashConfig::load(const std::string &dir, int max_block) {
     c.conv_taps = as_int(ModelConfig::need_int(d, "conv_kernel_size"), "conv_kernel_size");
     c.sel_rank = as_int(ModelConfig::need_int(d, "selector_rank"), "selector_rank");
     c.sel_topk = as_int(ModelConfig::need_int(d, "selector_top_k"), "selector_top_k");
-    need(!c.causal, "is_causal true (a causal block) is not implemented");
+    // causal block allowed: df_attn(..., true) masks block row j to keys 0..j (the path DSpine already uses)
     need(c.conv_taps == 2, "conv_kernel_size 2 (kernel constant)");
     need(c.sel_rank % 16 == 0, "selector_rank a multiple of 16");
     need(c.conv_group > 0 && c.hidden % c.conv_group == 0, "hidden a multiple of conv_group_size");
@@ -813,7 +813,7 @@ void DFlash::submit(int ns, int ctx_rows, int block_rows, int ctx_row0, int tree
     });
     each(4, [&](Card &cd, const Layer &ly, sycl::queue &q) {
       k::df_prep(q, rb, block_rows, cd.rec, hq_, hkv_, cd.yq, cd.ykv_b, ly.qn, ly.kn, eps, k::DfRope{cd.cos, cd.sin, rope.positions}, cd.qb, cd.kb, cd.vb, ly.ring);
-      k::df_attn(q, rb, block_rows, cd.rec, hq_, hkv_, cd.qb, cd.kb, cd.vb, ly.ring, cfg_.window, cd.apart, cd.attn);
+      k::df_attn(q, rb, block_rows, cd.rec, hq_, hkv_, cd.qb, cd.kb, cd.vb, ly.ring, cfg_.window, cd.apart, cd.attn, cfg_.causal);
     });
     each(5, [&](Card &cd, const Layer &ly, sycl::queue &q) {
       lm_gemm(q, rb, cd.attn, ly.o, cd.part);
