@@ -61,9 +61,13 @@ class Qwen3Parser final : public text::OutputParser {
     if (k == kSpecial) return;
     if (s1_ == kReasoning) {
       if (k == kThinkStart) return;
-      if (k == kThinkEnd || k == kToolStart) {
+      // A call can also arrive inside the thinking block: this checkpoint decides to call without
+      // closing it first, and emits `<function=NAME>` straight into the reasoning stream. With tools
+      // in the request that is an implicit end of reasoning too, so pass 2 can read the call; with
+      // no tools the tag stays ordinary reasoning text.
+      if (k == kThinkEnd || k == kToolStart || (k == kFuncPrefix && !names_.empty())) {
         s1_ = kAfter;
-        if (k == kToolStart) pass2_text(t);
+        if (k != kThinkEnd) pass2_text(t);
         return;
       }
       if (!out_->empty() && out_->back().kind == text::Delta::reasoning) out_->back().text += t;
