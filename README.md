@@ -388,6 +388,7 @@ curl -s http://localhost:8000/v1/chat/completions \
 | 🎯 [Swift-1.5 27B Tuning](docs/qwen38-27b/recommended-settings.md) | Measured high-performance flags per use case |
 | ⚡ [Qwen3.8 Flash-Next Tuning](docs/qwen38-flash-next/recommended-settings.md) | Measured 4-card high-throughput configuration |
 | 📊 [Benchmarking Manual](docs/bench-guide.md) | Running synthetic and standard benchmark suites |
+| 🧪 [Qwen4-35B-A3B on 2× B70](docs/qwen4-35b-a3b-autoround-b70.md) | AutoRound int4 weights, build, serve, bench and client gotchas |
 | 🔬 [Benchmark Reference](docs/bench.md) | Metric computation formulas, concurrency sweeps, and scenarios |
 
 ---
