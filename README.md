@@ -325,6 +325,7 @@ Chat templates: by default the checkpoint's own `chat_template.jinja` is rendere
 | [docs/bench-guide.md](docs/bench-guide.md) | How to benchmark a server with `xenithium-bench` |
 | [docs/bench.md](docs/bench.md) | The benchmark reference: options, scenarios, how each number is computed |
 | [docs/performance-hard-mode.md](docs/performance-hard-mode.md) | The hard-mode performance table |
+| [docs/qwen4-35b-a3b-autoround-b70.md](docs/qwen4-35b-a3b-autoround-b70.md) | Qwen4-35B-A3B AutoRound on 2× B70: weights, build, serve, bench, gotchas |
 | [docs/benchmark/README.md](docs/benchmark/README.md) | The HTML reports behind both performance tables, with the run and settings of each |
 
 ## Repository layout
