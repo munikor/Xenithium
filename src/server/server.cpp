@@ -1312,6 +1312,17 @@ struct Server::Impl final : core::EventSink {
         opt.reasoning_effort = top;
         if (!et) et = (top->is_string() && top->str == "none") ? &kFalse : &kTrue;
       }
+      // Qwen4 puts the whole turn in `reasoning` while thinking is on, so a client that says
+      // nothing gets an empty `content` and a chat UI shows a blank reply. XEN_THINKING_DEFAULT=off
+      // supplies enable_thinking=false for those clients; an explicit value still wins, and the
+      // output parser (chat_fmt->thinking(et)) sees the same default.
+      if (!et) {
+        static const bool kDefaultOff = [] {
+          const char *e = std::getenv("XEN_THINKING_DEFAULT");
+          return e && (std::strcmp(e, "off") == 0 || std::strcmp(e, "0") == 0 || std::strcmp(e, "false") == 0);
+        }();
+        if (kDefaultOff) et = &kFalse;
+      }
       opt.enable_thinking = text::flag_of(et);
       opt.preserve_thinking = text::flag_of(kw ? kw->get("preserve_thinking") : nullptr);
       opt.kwargs = kw;
