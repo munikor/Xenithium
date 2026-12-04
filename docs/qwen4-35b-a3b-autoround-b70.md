@@ -136,8 +136,9 @@ Three behaviours of this checkpoint that cost real debugging time:
 | **`content` is empty while thinking** | The whole turn lands in `message.reasoning`. Either send `enable_thinking: false`, or bridge `reasoning` → `content` client-side. |
 | **A plain chat client shows a blank reply** | It sends no `chat_template_kwargs`, and the template's default is thinking **on** — so the turn lands in `reasoning` and `content` stays empty. `XEN_THINKING_DEFAULT=off` fills that default server-side (an explicit `enable_thinking` / `reasoning_effort` still wins); without it, every client has to send the kwarg itself. |
 
-`reasoning_effort` accepts `xhigh`, `high`, `low`, `off` — there is no `medium` and no `none`, and `off` conflicts with
-`enable_thinking: true`.
+`reasoning_effort` accepts `xhigh`, `high`, `low`, `off` — there is no `medium` and no `none`. `off` means thinking
+off and is the one knob a chat client should send; do **not** pair `enable_thinking: false` with a real effort such as
+`low`, because the checkpoint's `chat_template.jinja` raises `Conflicting thinking settings` and the request 400s.
 
 ## Bench
 
