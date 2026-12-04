@@ -1310,7 +1310,9 @@ struct Server::Impl final : core::EventSink {
       static const Value kTrue = Value::boolean(true), kFalse = Value::boolean(false);
       if (const Value* top = r.get("reasoning_effort"); top && !top->is_null() && !(top->is_string() && top->str == "auto")) {
         opt.reasoning_effort = top;
-        if (!et) et = (top->is_string() && top->str == "none") ? &kFalse : &kTrue;
+        // "off" is a supported effort name and means exactly this; treating it as thinking-on
+        // made the chat template reject the request (enable_thinking=true with reasoning_effort=off).
+        if (!et) et = (top->is_string() && (top->str == "none" || top->str == "off")) ? &kFalse : &kTrue;
       }
       // Qwen4 puts the whole turn in `reasoning` while thinking is on, so a client that says
       // nothing gets an empty `content` and a chat UI shows a blank reply. XEN_THINKING_DEFAULT=off
